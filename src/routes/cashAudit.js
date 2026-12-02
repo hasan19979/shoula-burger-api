@@ -104,6 +104,7 @@ router.post('/opening-balance', requireAnyAuth, asyncHandler(async (req, res) =>
      RETURNING *`,
     [date, openingBalance, staffName]
   );
+  if (result.rows[0].actual_amount !== null) require('../ai/dailyReport').onAuditSaved(date); // التقرير اليومي كان مستني الجرد؟
   res.status(201).json(result.rows[0]);
 }));
 

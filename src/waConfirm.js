@@ -109,7 +109,13 @@ async function handleIncoming(payload) {
 
 /** طلبات استنت أكتر من ساعة وما وصلت رسالتها — بتنلغى، ومنرجّع نقاط الزبون والكوبون */
 async function expireAwaiting() {
-  const client = await pool.connect();
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    console.error('[wa-confirm] no database:', err.message);
+    return 0;
+  }
   try {
     await client.query('BEGIN');
     const { rows } = await client.query(
@@ -140,14 +146,32 @@ async function expireAwaiting() {
   }
 }
 
+// منفحص بس إذا في طلبات بتستنى تأكيد — وإلا ما منلمس قاعدة البيانات (Neon بتنام لحالها وما بتنحسب ساعات)
 let timer = null;
+let maybeAwaiting = true; // بالبداية منفحص مرة
+function noteAwaiting() {
+  maybeAwaiting = true;
+}
+async function expiryTick() {
+  if (!maybeAwaiting) return;
+  try {
+    await expireAwaiting();
+    const { rows } = await pool.query(`SELECT 1 FROM orders WHERE awaiting_wa = true AND status <> 'cancelled' LIMIT 1`);
+    maybeAwaiting = rows.length > 0;
+  } catch (err) {
+    // قاعدة البيانات مش متاحة (مثلاً Neon واقفة) — منرجع نجرب الدورة الجاية، وما بنوقّع السيرفر
+    console.error('[wa-confirm] tick failed:', err.message);
+  }
+}
 function startExpiryJob() {
   if (timer) return;
-  timer = setInterval(expireAwaiting, 5 * 60 * 1000);
+  timer = setInterval(expiryTick, 5 * 60 * 1000);
   timer.unref?.();
+  setTimeout(expiryTick, 30 * 1000).unref?.();
 }
 
 module.exports = {
+  noteAwaiting,
   extractOrderNo, parseMessage, handleIncoming, confirmOrder, expireAwaiting, startExpiryJob,
   stats: () => ({ lastWebhookAt, lastMatchAt, expireMinutes: EXPIRE_MINUTES }),
 };

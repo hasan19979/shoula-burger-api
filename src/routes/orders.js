@@ -9,6 +9,17 @@ const { broadcast } = require('../realtime');
 
 const router = express.Router();
 
+/** بعد أي تعديل على طلب — منبلّغ باقي الأجهزة (بدل ما يضلوا يسألوا السيرفر كل شوي) */
+function notifyOrdersChanged(req, res, next) {
+  const json = res.json.bind(res);
+  res.json = (body) => {
+    if (res.statusCode < 400) broadcast('orders-changed', { id: req.params.id });
+    return json(body);
+  };
+  next();
+}
+
+
 const VALID_STATUSES = ['pending', 'accepted', 'preparing', 'ready', 'delivered', 'cancelled'];
 const VALID_TYPES = ['dine-in', 'delivery', 'takeaway', 'pos'];
 
@@ -327,6 +338,7 @@ router.post('/', asyncHandler(async (req, res) => {
   // التأكيد بالواتساب مفعّل؟ الطلب بيستنى (مخفي عن الكاشير) لحد ما توصل رسالة الزبون على واتساب المطعم
   const { rows: cfg } = await pool.query('SELECT wa_require_confirm FROM settings WHERE id = 1');
   const awaitWa = !!cfg[0]?.wa_require_confirm && require('../whatsapp').config().ready;
+  if (awaitWa) require('../waConfirm').noteAwaiting(); // فحص انتهاء المهلة بيشتغل بس لما في طلبات بتستنى
 
   const client = await pool.connect();
   try {
@@ -426,7 +438,7 @@ router.post('/pos', requireStaffAuth, asyncHandler(async (req, res) => {
 }));
 
 // PATCH /api/orders/:id/kitchen-status — محمي: تحديث حالة التحضير بالمطبخ
-router.patch('/:id/kitchen-status', requireStaffAuth, asyncHandler(async (req, res) => {
+router.patch('/:id/kitchen-status', requireStaffAuth, notifyOrdersChanged, asyncHandler(async (req, res) => {
   const { kitchenStatus } = req.body || {};
   const valid = ['new', 'preparing', 'ready', 'served'];
   if (!valid.includes(kitchenStatus)) return res.status(400).json({ error: 'حالة غير معروفة' });
@@ -504,7 +516,7 @@ router.post('/:id/settle', requireStaffAuth, asyncHandler(async (req, res) => {
   res.json(rows[0]);
 }));
 
-router.put('/:id/items', requireStaffAuth, asyncHandler(async (req, res) => {
+router.put('/:id/items', requireStaffAuth, notifyOrdersChanged, asyncHandler(async (req, res) => {
   const { items, notes, orderType, tableNumber, customerName, customerPhone, address } = req.body || {};
   if (orderType !== undefined && !['dine-in', 'takeaway', 'delivery', 'pos'].includes(orderType)) {
     return res.status(400).json({ error: 'نوع الطلب مش معروف' });
@@ -629,7 +641,7 @@ router.get('/:id', requireAuth, asyncHandler(async (req, res) => {
 }));
 
 // PATCH /api/orders/:id/status — محمي
-router.patch('/:id/status', requireAnyAuth, asyncHandler(async (req, res) => {
+router.patch('/:id/status', requireAnyAuth, notifyOrdersChanged, asyncHandler(async (req, res) => {
   const { status, cancelReason } = req.body || {};
   if (!VALID_STATUSES.includes(status)) {
     return res.status(400).json({ error: `الحالة لازم تكون وحدة من: ${VALID_STATUSES.join(', ')}` });

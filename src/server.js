@@ -8,6 +8,15 @@ if (!process.env.JWT_SECRET) {
   process.exit(1);
 }
 
+// شبكة أمان: أي خطأ ما انمسك (مثلاً قاعدة البيانات وقفت فجأة) بينكتب باللوج بدل ما يوقّع السيرفر كله.
+// السيرفر لو ضل يوقع ويقوم، Render بيوقفه نهائياً ("suspended ... repeated crashes")
+process.on('unhandledRejection', (err) => {
+  console.error('⚠️ unhandledRejection:', err && err.stack ? err.stack : err);
+});
+process.on('uncaughtException', (err) => {
+  console.error('⚠️ uncaughtException:', err && err.stack ? err.stack : err);
+});
+
 const PORT = process.env.PORT || 4000;
 
 // بنستخدم http.createServer بدل app.listen العادي حتى نقدر نلصق Socket.IO على نفس البورت

@@ -25,6 +25,18 @@ const cashAuditRoutes = require('./routes/cashAudit');
 const app = express();
 
 app.use(helmet());
+
+// نسخة الكاشير لبرنامج الويندوز — البرنامج بيفحص manifest.json كل ما يفتح وبيحمّل الجديد لحاله،
+// هيك تحديث السيرفر بيحدّث الويندوز معه (بتنبنى بـ npm run build:desktop-ui بمشروع الكاشير)
+const path = require('path');
+const desktopStatic = (dir) =>
+  express.static(path.join(__dirname, '..', dir), {
+    fallthrough: false,
+    setHeaders: (res, file) => res.setHeader('Cache-Control', /\.(json|html)$/.test(file) || dir === 'desktop-shell' ? 'no-store' : 'public, max-age=31536000, immutable'),
+  });
+app.use('/desktop-ui', desktopStatic('desktop-ui'));
+// "المحرّك" تبع برنامج الويندوز (طباعة، ملفات...) — موقّع بمفتاح صاحبة البرنامج، والبرنامج ما بيقبله بدون توقيع صحيح
+app.use('/desktop-shell', desktopStatic('desktop-shell'));
 app.use(express.json({ limit: '6mb' })); // مرفوع من 1mb لاستيعاب صور المنتجات (base64) بعد ضغطها بالمتصفح
 
 // CORS: بس النطاقات المسموحة (موقع الطلب ولوحة التحكم) تقدر تتواصل مع الـ API

@@ -376,8 +376,8 @@ async function build(day) {
 }
 
 function parsePhones(raw) {
-  return String(raw || '')
-    .split(/[,،\n;]+/)
+  return whatsapp.latinDigits(raw)
+    .split(/[,،؛\n;]+/)
     .map((x) => x.trim())
     .filter((x) => x.replace(/\D/g, '').length >= 7)
     .slice(0, 5);
@@ -414,30 +414,85 @@ async function closeMoment(day) {
   return rows[0];
 }
 
+/* ---------- الجدولة بدون ما نصحّي قاعدة البيانات ----------
+ * Neon بتنام بعد 5 دقايق بدون استعلامات (وما بتنحسب ساعات). لو فحصنا كل 5 دقايق من قاعدة البيانات،
+ * ما بتنام أبداً وبتخلص ساعات الخطة المجانية. فمنحسب موعد التقرير بالذاكرة،
+ * ومنلمس قاعدة البيانات بس لما يقرّب الموعد. */
+let hoursCache = null; // { cutoff, close, at }
+async function getHours() {
+  if (hoursCache && Date.now() - hoursCache.at < 3 * 3600 * 1000) return hoursCache;
+  const { rows } = await pool.query(
+    `SELECT ai_data.cutoff_minutes() AS cutoff,
+            COALESCE(NULLIF(split_part(close_time, ':', 1), '')::int * 60 + NULLIF(split_part(close_time, ':', 2), '')::int, 0) % 1440 AS close
+       FROM settings WHERE id = 1`
+  );
+  hoursCache = { cutoff: Number(rows[0].cutoff), close: Number(rows[0].close), at: Date.now() };
+  return hoursCache;
+}
+
+const DAY = 1440;
+/** الوقت هلأ بتوقيت المطعم: { dayNum (أيام من 1970), min (دقيقة باليوم) } */
+function localNow() {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(new Date())
+      .map((x) => [x.type, x.value])
+  );
+  const dayNum = Math.floor(Date.UTC(+p.year, +p.month - 1, +p.day) / 86400000);
+  return { dayNum, min: Number(p.hour) * 60 + Number(p.minute) };
+}
+const dayStr = (n) => new Date(n * 86400000).toISOString().slice(0, 10);
+
+const sentDays = new Set(); // أيام انبعت تقريرها (بالذاكرة)
+const waitingDays = new Set(); // أيام فحصناها ولسا بتستنى الجرد — ما منرجع نفحص لحد ما ينحفظ الجرد أو تخلص المهلة
 let running = false;
-/** بتنفحص كل كم دقيقة: إذا سكّر المطعم ومرق الوقت، وما انبعت تقرير لهاليوم — منبعته */
+
+/** انحفظ جرد — إذا التقرير كان مستنيه، منبعته فوراً */
+function onAuditSaved(day) {
+  if (waitingDays.delete(String(day))) setTimeout(() => tick().catch((e) => console.error('[daily-report]', e.message)), 3000);
+}
+
+/** بتنفحص كل 5 دقايق — بس بالذاكرة، إلا لما يكون في تقرير مستحق */
 async function tick() {
   if (running) return { skipped: 'running' };
   running = true;
   try {
-    const cfg = await store.getConfig();
+    const cfg = await store.getConfig(); // من الذاكرة (10 دقايق)
     const dr = cfg.dailyReport;
     const phones = parsePhones(dr.phones);
     if (!dr.enabled || !phones.length) return { skipped: 'disabled' };
     if (!whatsapp.config().ready) return { skipped: 'whatsapp-not-configured' };
-    const today = await currentBusinessDay();
-    const { rows: prevRow } = await pool.query(`SELECT to_char($1::date - 1, 'YYYY-MM-DD') AS d`, [today]);
+    const h = await getHours();
+    const now = localNow();
+    const nowAbs = now.dayNum * DAY + now.min;
+    const today = now.min >= h.cutoff ? now.dayNum : now.dayNum - 1; // يوم العمل
     const sent = [];
-    for (const day of [prevRow[0].d, today]) {
-      const { close_local, now_local } = await closeMoment(day);
-      const due = new Date(close_local.getTime() + dr.delayMinutes * 60000);
-      // اليوم لسا ما سكّر، أو صار قديم كتير (السيرفر كان نايم طول اليوم) — منتركه
-      if (now_local < due || now_local - due > 20 * 3600 * 1000) continue;
-      // منستنى جرد الصندوق (لحد الحد الأقصى) — بعدها منبعت وبنكتب "ما انعمل جرد"
-      if (dr.waitForAudit && now_local - due < dr.maxWaitMinutes * 60000) {
-        const { rows: au } = await pool.query('SELECT 1 FROM cash_register_audits WHERE audit_date = $1::date AND actual_amount IS NOT NULL', [day]);
-        if (!au.length) continue;
+    for (const d of [today - 1, today]) {
+      const day = dayStr(d);
+      if (sentDays.has(day)) continue;
+      // السكّرة: أول "ساعة سكّرة" بعد بداية يوم العمل
+      const start = d * DAY + h.cutoff;
+      let close = d * DAY + h.close;
+      if (close <= start) close += DAY;
+      const due = close + dr.delayMinutes;
+      if (nowAbs < due || nowAbs - due > 20 * 60) continue; // لسا ما سكّر، أو قديم كتير
+      const withinWait = dr.waitForAudit && nowAbs - due < dr.maxWaitMinutes;
+      // فحصناه قبل وبيستنى الجرد — ما منلمس قاعدة البيانات لحد ما ينحفظ الجرد (onAuditSaved) أو تخلص المهلة
+      if (withinWait && waitingDays.has(day)) continue;
+      // من هون بس منلمس قاعدة البيانات
+      const { rows: done } = await pool.query('SELECT 1 FROM daily_reports WHERE day = $1 AND sent_at IS NOT NULL', [day]);
+      if (done.length) {
+        sentDays.add(day);
+        continue;
       }
+      if (withinWait) {
+        const { rows: au } = await pool.query('SELECT 1 FROM cash_register_audits WHERE audit_date = $1::date AND actual_amount IS NOT NULL', [day]);
+        if (!au.length) {
+          waitingDays.add(day);
+          continue;
+        }
+      }
+      waitingDays.delete(day);
       // منحجز اليوم (حتى لو في نسختين من السيرفر — وحدة بس بتبعت). لو فشل قبل، منعيد لحد 3 مرات كل ربع ساعة
       const { rows: claim } = await pool.query(
         `INSERT INTO daily_reports (day, attempts) VALUES ($1, 1)
@@ -455,6 +510,7 @@ async function tick() {
           `UPDATE daily_reports SET sent_at = $2, sent_to = $3, text = $4, data = $5, error = $6 WHERE day = $1`,
           [day, ok.length ? new Date() : null, ok.join(', '), report.text, JSON.stringify(report.data), ok.length === results.length ? null : JSON.stringify(results.filter((r) => !r.ok))]
         );
+        if (ok.length) sentDays.add(day);
         sent.push({ day, ok: ok.length });
         console.log(`[daily-report] ${day} → ${ok.length}/${results.length}`);
       } catch (err) {
@@ -473,4 +529,4 @@ function startScheduler() {
   setInterval(() => tick().catch((e) => console.error('[daily-report]', e.message)), 5 * 60 * 1000);
 }
 
-module.exports = { collect, build, templateText, findAnomalies, tick, startScheduler, parsePhones, sendTo, currentBusinessDay };
+module.exports = { onAuditSaved, invalidateHours: () => { hoursCache = null; }, collect, build, templateText, findAnomalies, tick, startScheduler, parsePhones, sendTo, currentBusinessDay };

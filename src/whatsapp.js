@@ -66,8 +66,13 @@ async function evoFetch(path, { method = 'GET', body } = {}) {
  * رقم الزبون بالصيغة الدولية (أرقام بس).
  *  059 / 056 → 970 (جوال، أوريدو)  •  باقي 05x → 972  •  رقم دولي (+ أو 00) بيضل زي ما هو
  */
+/** الأرقام العربية (٠١٢...) والفارسية (۰۱۲...) لأرقام إنجليزية — كيبورد التلفون العربي بيكتبها هيك */
+function latinDigits(v) {
+  return String(v || '').replace(/[٠-٩]/g, (c) => String(c.charCodeAt(0) - 0x0660)).replace(/[۰-۹]/g, (c) => String(c.charCodeAt(0) - 0x06f0));
+}
+
 function normalizePhone(raw, defaultCountry = '970') {
-  let d = String(raw || '').replace(/[^\d+]/g, '');
+  let d = latinDigits(raw).replace(/[^\d+]/g, '');
   if (!d) return null;
   if (d.startsWith('+')) d = d.slice(1);
   else if (d.startsWith('00')) d = d.slice(2);
@@ -175,4 +180,4 @@ function fillTemplate(template, vars) {
   return String(template || '').replace(/\{([^}]+)\}/g, (m, k) => (vars[k.trim()] !== undefined ? String(vars[k.trim()]) : m));
 }
 
-module.exports = { config, normalizePhone, phoneCandidates, sendText, sendToCustomer, connectionState, fillTemplate, getMediaBase64, targetOf, WhatsAppError };
+module.exports = { config, latinDigits, normalizePhone, phoneCandidates, sendText, sendToCustomer, connectionState, fillTemplate, getMediaBase64, targetOf, WhatsAppError };

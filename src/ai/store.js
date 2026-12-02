@@ -33,14 +33,24 @@ const DEFAULT_GUIDE = {
   examples: [],
 };
 
+// الإعدادات بتنحفظ بالذاكرة (6 ساعات — والحفظ بيحدّثها فوراً) — حتى ما نصحّي قاعدة البيانات (Neon) كل شوي بس عشان نقراها
+let cfgCache = null;
+let cfgCacheAt = 0;
 async function getConfig() {
+  if (cfgCache && Date.now() - cfgCacheAt < 6 * 60 * 60 * 1000) return JSON.parse(JSON.stringify(cfgCache));
+  const cfg = await readConfig();
+  cfgCache = cfg;
+  cfgCacheAt = Date.now();
+  return JSON.parse(JSON.stringify(cfg));
+}
+async function readConfig() {
   const { rows } = await pool.query('SELECT ai_config FROM settings WHERE id = 1');
   const c = rows[0]?.ai_config || {};
   return { ...DEFAULT_CONFIG, ...c, chat: { ...DEFAULT_CONFIG.chat, ...(c.chat || {}) }, vision: { ...DEFAULT_CONFIG.vision, ...(c.vision || {}) }, audio: { ...DEFAULT_CONFIG.audio, ...(c.audio || {}) }, analysis: { ...DEFAULT_CONFIG.analysis, ...(c.analysis || {}) }, dailyReport: { ...DEFAULT_CONFIG.dailyReport, ...(c.dailyReport || {}) } };
 }
 
 async function saveConfig(patch) {
-  const current = await getConfig();
+  const current = await readConfig();
   const next = { ...current, ...patch };
   for (const k of ['chat', 'vision', 'audio', 'analysis', 'dailyReport']) if (patch[k]) next[k] = { ...current[k], ...patch[k] };
   next.dailyLimit = Math.max(0, Math.min(100000, Number(next.dailyLimit) || 0));
@@ -58,6 +68,8 @@ async function saveConfig(patch) {
   };
   if (!['always', 'outside', 'custom'].includes(next.schedule)) next.schedule = 'always';
   await pool.query('UPDATE settings SET ai_config = $1 WHERE id = 1', [JSON.stringify(next)]);
+  cfgCache = next;
+  cfgCacheAt = Date.now();
   return next;
 }
 

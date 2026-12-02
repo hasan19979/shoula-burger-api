@@ -1,0 +1,132 @@
+{
+  "version": "c814f3a3bb01",
+  "appVersion": "3.1.0",
+  "builtAt": "2026-12-02T19:04:59.894Z",
+  "files": [
+    {
+      "path": "assets/index-DFNW2718.js",
+      "size": 1696537,
+      "sha256": "e29bb59acaed9c09ebeb09a73e6e2074fbb46a0f334fb78722b96254396a5bee"
+    },
+    {
+      "path": "assets/index-odeQ_cvZ.css",
+      "size": 66970,
+      "sha256": "67fedffa0730a1c808ff58139257cba8cd1c8de461a0a0d58c94efd069858879"
+    },
+    {
+      "path": "assets/tajawal-arabic-400-normal-CyCXRvzh.woff2",
+      "size": 8932,
+      "sha256": "6c9081fd00db08800850fa7d214593aa94992be5159e97557aa60197252cb95a"
+    },
+    {
+      "path": "assets/tajawal-arabic-400-normal-DCQxawbB.woff",
+      "size": 12012,
+      "sha256": "011a34e9bce80078231d12f8603721d0f99963b7104df560970fb754306ac359"
+    },
+    {
+      "path": "assets/tajawal-arabic-500-normal-BZ8ojJNu.woff2",
+      "size": 8940,
+      "sha256": "4255019c1cd986f7cda7869df69baf72730d61304ae14baba4acfeb13085da54"
+    },
+    {
+      "path": "assets/tajawal-arabic-500-normal-CbVEaYEW.woff",
+      "size": 11880,
+      "sha256": "9f0beece3bd5a2bda53edfdb5f8c27f80bd9e2d65fb53eb2c7f8ca4b481d6f18"
+    },
+    {
+      "path": "assets/tajawal-arabic-700-normal-9L7Zusdl.woff",
+      "size": 12160,
+      "sha256": "cd644505aa492ff2d5664dfa384ab52e0df757b7b927a7ab59b836c1713c077f"
+    },
+    {
+      "path": "assets/tajawal-arabic-700-normal-D2-eand5.woff2",
+      "size": 9024,
+      "sha256": "fa5e72326681abee3a4952be582e1c2c2abb27932ef262610c078ce89541f919"
+    },
+    {
+      "path": "assets/tajawal-arabic-800-normal-Bp_4IW2m.woff",
+      "size": 12588,
+      "sha256": "b077ac24c82afef389f3ae03f319a657303d8c28014b92a1d4426b2004a67bc8"
+    },
+    {
+      "path": "assets/tajawal-arabic-800-normal-TQp-UTiE.woff2",
+      "size": 9448,
+      "sha256": "5fa525682b4805d95c59943bc4405b993dc9e028fd93cb96f4b50911f3b428b7"
+    },
+    {
+      "path": "assets/tajawal-arabic-900-normal-CHO_pm7-.woff",
+      "size": 11840,
+      "sha256": "716c66c42854274b432b40fd0acec2bc29d34a17985e98a9c44f4cc623a0cf48"
+    },
+    {
+      "path": "assets/tajawal-arabic-900-normal-MgmkhdPX.woff2",
+      "size": 8700,
+      "sha256": "4d7f3fca4a75b2bd4291bf1b8c2fddfd86170993938a8a9b436fc0d7ec9ae3ae"
+    },
+    {
+      "path": "assets/tajawal-latin-400-normal-BVNSOH3d.woff2",
+      "size": 10256,
+      "sha256": "b081f7bf790678b56a2c0502651d6873cbabc09e78fe40655df15f918b1e369b"
+    },
+    {
+      "path": "assets/tajawal-latin-400-normal-BdYcZznU.woff",
+      "size": 13464,
+      "sha256": "31a473958608f90fdb257e924b554f67359c8f5f797f1b9cd0b69518b965d25c"
+    },
+    {
+      "path": "assets/tajawal-latin-500-normal-CoYeBiSI.woff2",
+      "size": 9900,
+      "sha256": "9986de5db80ec050300f1cea25d651a5779ae62b91a39b5667ac23d0c7668cbb"
+    },
+    {
+      "path": "assets/tajawal-latin-500-normal-DU9v6xgj.woff",
+      "size": 13020,
+      "sha256": "ceb34bab749130499c650585f0189b4322c59b70c30938e93fe5603b68724dcd"
+    },
+    {
+      "path": "assets/tajawal-latin-700-normal-BypgxfGb.woff2",
+      "size": 9996,
+      "sha256": "de8f431c146ab1feb612cb7ced0842ae5c4e2f12067d13db0badeca73977200b"
+    },
+    {
+      "path": "assets/tajawal-latin-700-normal-CV3bxpHe.woff",
+      "size": 13160,
+      "sha256": "19a07fcda06178e441b7a71064a86cd7dc63e76c3059dcef342c2902e147cf34"
+    },
+    {
+      "path": "assets/tajawal-latin-800-normal-CmI34b-g.woff2",
+      "size": 10584,
+      "sha256": "00241262004f96088a827ad4c5d423dbbc0648224e1cd990e5e5ff8e912157c9"
+    },
+    {
+      "path": "assets/tajawal-latin-800-normal-Dm5jVIIh.woff",
+      "size": 13708,
+      "sha256": "62e8170cb51a9303871db5f29737892892cc2f87bc532a35f75b87014d1e1a54"
+    },
+    {
+      "path": "assets/tajawal-latin-900-normal-BsVXXeFR.woff",
+      "size": 13272,
+      "sha256": "e3457fabf58ea6a1db2dfff20e4ff2988035a80b1965ccd49cf70cde3ac39513"
+    },
+    {
+      "path": "assets/tajawal-latin-900-normal-DURQZvFY.woff2",
+      "size": 10224,
+      "sha256": "518d9efed800bdd33e0b5b09b2fe59debfff6656e5ea6e3b7169b26cbad269bc"
+    },
+    {
+      "path": "favicon.svg",
+      "size": 9522,
+      "sha256": "61bc9a161de58248288e6905425d7180f0624c2865007b97d763fdac12043a66"
+    },
+    {
+      "path": "icons.svg",
+      "size": 5031,
+      "sha256": "b45fa506195cfcdef406ba9f0c77b36ddc1a7c224040926ec70abc2fdea7b93a"
+    },
+    {
+      "path": "index.html",
+      "size": 708,
+      "sha256": "20f88b47ca79c6671815b54b1a1b4909544277a91ad5fe9f91168622ee02f575"
+    }
+  ]
+}

@@ -60,6 +60,7 @@ router.put('/', requireAnyAuth, asyncHandler(async (req, res) => {
 
   const result = await pool.query(`UPDATE settings SET ${sets.join(', ')} WHERE id = 1 RETURNING *`, params);
   businessDay.invalidate(); // ساعات الدوام ممكن تكون تغيّرت — يوم العمل بيتحسب من جديد
+  require("../ai/dailyReport").invalidateHours(); // ساعات الدوام ممكن تكون تغيّرت
   res.json(result.rows[0]);
 }));
 
