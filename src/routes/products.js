@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const pool = require('../db/pool');
 const asyncHandler = require('../utils/asyncHandler');
 const requireAuth = require('../middleware/auth');
@@ -74,7 +75,30 @@ router.get('/', asyncHandler(async (req, res) => {
   const result = await pool.query(sql, params);
   const hideForWebsite = req.query.channel === 'website';
   const withIngredients = await attachIngredients(result.rows, hideForWebsite);
+  if (hideForWebsite) {
+    // موقع الطلبات: الصور كروابط بدل ما تنبعت كلها جوّا القائمة (كانت ميغابايتات مع كل زيارة).
+    // المتصفح بيحمّل كل صورة مرة وحدة وبيحفظها — والرابط بيتغيّر لحاله لما تتغيّر الصورة
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol).split(',')[0];
+    const base = `${proto}://${req.get('host')}${req.baseUrl}`;
+    for (const p of withIngredients) {
+      if (typeof p.image_url === 'string' && p.image_url.startsWith('data:')) {
+        const v = crypto.createHash('md5').update(p.image_url).digest('hex').slice(0, 10);
+        p.image_url = `${base}/${p.id}/image?v=${v}`;
+      }
+    }
+  }
   res.json(withIngredients);
+}));
+
+// GET /api/products/:id/image — صورة الصنف كملف (لموقع الطلبات)
+router.get('/:id/image', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT image_url FROM products WHERE id = $1', [req.params.id]);
+  const m = /^data:([\w/+.-]+);base64,(.*)$/s.exec(rows[0]?.image_url || '');
+  if (!m) return res.status(404).end();
+  res.setHeader('Content-Type', m[1]);
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin'); // الموقع على دومين تاني (Netlify)
+  res.end(Buffer.from(m[2], 'base64'));
 }));
 
 // GET /api/products/:id
@@ -178,33 +202,52 @@ router.put('/:id', requireAnyAuth, asyncHandler(async (req, res) => {
       }
     }
 
+    // المكونات والأنواع بأمر واحد لكل وحدة (مش أمر لكل مكوّن) — السيرفر وقاعدة البيانات ببلدين مختلفين،
+    // وكل أمر بياخد رحلة ذهاب وإياب، فـ 15 مكوّن كانوا 15 رحلة
     if (Array.isArray(fields.ingredients)) {
       await client.query('DELETE FROM product_ingredients WHERE product_id = $1', [id]);
-      for (let i = 0; i < fields.ingredients.length; i++) {
-        const ing = fields.ingredients[i];
-        const ingName = typeof ing === 'string' ? ing : ing.name;
+      const list = fields.ingredients.map((ing) => {
         const defaultIncluded = typeof ing === 'string' ? true : ing.defaultIncluded !== false;
-        const price = typeof ing === 'string' || defaultIncluded ? 0 : Math.max(0, Number(ing.price) || 0);
+        return {
+          name: typeof ing === 'string' ? ing : ing.name,
+          def: defaultIncluded,
+          price: typeof ing === 'string' || defaultIncluded ? 0 : Math.max(0, Number(ing.price) || 0),
+        };
+      }).filter((x) => x.name);
+      if (list.length) {
         await client.query(
-          'INSERT INTO product_ingredients (product_id, name, sort_order, default_included, price) VALUES ($1, $2, $3, $4, $5)',
-          [id, ingName, i, defaultIncluded, price]
+          `INSERT INTO product_ingredients (product_id, name, sort_order, default_included, price)
+           SELECT $1, n, o - 1, d, pr FROM unnest($2::text[], $3::boolean[], $4::numeric[]) WITH ORDINALITY AS t(n, d, pr, o)`,
+          [id, list.map((x) => x.name), list.map((x) => x.def), list.map((x) => x.price)]
         );
       }
     }
 
     if (Array.isArray(fields.variants)) {
+      // الأنواع الموجودة بتحافظ على رقمها (الطلبات القديمة بتأشّر عليه)، والجديدة بتاخد رقم جديد
       await client.query('DELETE FROM product_variants WHERE product_id = $1', [id]);
-      for (let i = 0; i < fields.variants.length; i++) {
-        const v = fields.variants[i];
+      const vs = fields.variants.filter((v) => v && v.name);
+      if (vs.length) {
         await client.query(
-          'INSERT INTO product_variants (product_id, name, description, price_delta, is_default, hidden_from_website, sort_order) VALUES ($1,$2,$3,$4,$5,$6,$7)',
-          [id, v.name, v.description || '', v.priceDelta || 0, !!v.isDefault, !!v.hiddenFromWebsite, i]
+          `INSERT INTO product_variants (id, product_id, name, description, price_delta, is_default, hidden_from_website, sort_order)
+           SELECT COALESCE(vid, nextval(pg_get_serial_sequence('product_variants', 'id'))), $1, n, de, pd, isd, h, o - 1
+             FROM unnest($2::int[], $3::text[], $4::text[], $5::numeric[], $6::boolean[], $7::boolean[])
+                  WITH ORDINALITY AS t(vid, n, de, pd, isd, h, o)`,
+          [
+            id,
+            vs.map((v) => (/^\d+$/.test(String(v.id ?? '')) ? Number(v.id) : null)),
+            vs.map((v) => v.name),
+            vs.map((v) => v.description || ''),
+            vs.map((v) => Number(v.priceDelta) || 0),
+            vs.map((v) => !!v.isDefault),
+            vs.map((v) => !!v.hiddenFromWebsite),
+          ]
         );
       }
     }
 
     await client.query('COMMIT');
-    const finalRes = await pool.query('SELECT * FROM products WHERE id = $1', [id]);
+    const finalRes = await pool.query('SELECT p.*, c.slug AS category_slug FROM products p JOIN categories c ON c.id = p.category_id WHERE p.id = $1', [id]);
     const [withIngredients] = await attachIngredients(finalRes.rows);
     res.json(withIngredients);
   } catch (err) {

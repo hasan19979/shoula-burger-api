@@ -9,6 +9,7 @@ const assistant = require('../ai/assistant');
 const analysis = require('../ai/analysis');
 const dailyReport = require('../ai/dailyReport');
 const describe = require('../ai/describe');
+const marketingReport = require('../ai/marketingReport');
 
 /** إعدادات المساعد، دليله، تجربته، أداؤه، وتحليل البيانات — للمدير */
 const router = express.Router();
@@ -121,6 +122,16 @@ router.get('/daily-report/preview', asyncHandler(async (req, res) => {
   try {
     res.json(await dailyReport.build(day));
   } catch (err) {
+    fail(res, err);
+  }
+}));
+
+// تقرير لشركة التسويق: ?from=YYYY-MM-DD&to=YYYY-MM-DD&ai=0|1 (افتراضي: آخر 7 أيام مع تحليل)
+router.get('/marketing-report', asyncHandler(async (req, res) => {
+  try {
+    res.json(await marketingReport.build({ from: req.query.from, to: req.query.to, withAi: req.query.ai !== '0' }));
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
     fail(res, err);
   }
 }));

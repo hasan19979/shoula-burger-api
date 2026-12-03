@@ -30,6 +30,7 @@ const VALID_TYPES = ['dine-in', 'delivery', 'takeaway', 'pos'];
  * طلب بدون نت بياخد رقم من يوم البيعة الحقيقي (مش يوم الإرسال).
  */
 const businessDay = require('../businessDay');
+const delivery = require('../delivery'); // رسائل الديلفري على الواتساب
 async function nextOrderNo(client, createdAt) {
   // يوم العمل: بيخلص مع انتهاء الدوام (من الإعدادات) — طلب بعد نص الليل وقبل الفتحة الجاية بيتبع يوم امبارح
   const cutoff = await businessDay.getCutoff();
@@ -356,7 +357,7 @@ router.post('/', asyncHandler(async (req, res) => {
     });
     if (result.error) { await client.query('ROLLBACK'); return res.status(result.error.status).json({ error: result.error.message }); }
     await client.query('COMMIT');
-    if (!awaitWa) broadcast('new-order', result.order); // بث لحظي لشاشة المطبخ فوراً (أو لما توصل رسالة الواتساب)
+    if (!awaitWa) { broadcast('new-order', result.order); delivery.notifyNew(result.order.id); } // بث لحظي لشاشة المطبخ فوراً (أو لما توصل رسالة الواتساب)
     res.status(201).json(result.order);
   } catch (err) {
     await client.query('ROLLBACK');
@@ -368,7 +369,7 @@ router.post('/', asyncHandler(async (req, res) => {
 
 // POST /api/orders/pos — محمي، للكاشير (بيع مباشر بالمحل أو طاولة أو توصيل هاتفي). بيخصم المخزون تلقائياً حسب الوصفات
 router.post('/pos', requireStaffAuth, asyncHandler(async (req, res) => {
-  const { items, customerName, customerPhone, address, notes, couponCode, paymentMethod, tableNumber, orderType, kitchenStatus, redeemPoints, amountPaid, offline } = req.body || {};
+  const { items, customerName, customerPhone, address, notes, couponCode, paymentMethod, tableNumber, orderType, kitchenStatus, redeemPoints, amountPaid, offline, etaMinutes, driverId } = req.body || {};
 
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'السلة فاضية' });
@@ -421,6 +422,13 @@ router.post('/pos', requireStaffAuth, asyncHandler(async (req, res) => {
       result.order.amount_paid = paid.toFixed(2);
     }
 
+    // الوقت المقدّر لتجهيز الطلب (من شاشة الدفع) — بيطلع بالفاتورة وإعادة الطباعة
+    const eta = Math.round(Number(etaMinutes));
+    if (Number.isFinite(eta) && eta > 0 && eta <= 300) {
+      await client.query('UPDATE orders SET eta_minutes = $1 WHERE id = $2', [eta, result.order.id]);
+      result.order.eta_minutes = eta;
+    }
+
     await deductForOrderItems(client, items);
 
     await client.query('COMMIT');
@@ -428,6 +436,8 @@ router.post('/pos', requireStaffAuth, asyncHandler(async (req, res) => {
     // طلب بدون نت انطبع وقت البيعة (أو انطبع يدوي) — ما منعيد طباعته على جهاز الطباعة لما يوصل متأخر
     if (!off) broadcast('print-order', result.order); // بث لكل الأجهزة — بس الجهاز المحدد "جهاز الطباعة" رح يطبعه فعلياً
     else broadcast('orders-changed', { id: result.order.id });
+    // طلب توصيل → رسالة للديلفري يلي اختارته الكاشير (بالخلفية)
+    delivery.notifyNew(result.order.id, { driverId: typeof driverId === 'string' ? driverId : undefined });
     res.status(201).json(result.order);
   } catch (err) {
     await client.query('ROLLBACK');
@@ -444,6 +454,7 @@ router.patch('/:id/kitchen-status', requireStaffAuth, notifyOrdersChanged, async
   if (!valid.includes(kitchenStatus)) return res.status(400).json({ error: 'حالة غير معروفة' });
   const result = await pool.query('UPDATE orders SET kitchen_status = $1 WHERE id = $2 RETURNING *', [kitchenStatus, req.params.id]);
   if (!result.rows.length) return res.status(404).json({ error: 'الطلب مش موجود' });
+  if (kitchenStatus === 'ready') delivery.notifyFollowUp(result.rows[0].id, 'ready'); // "جاهز — تعال خده"
   res.json(result.rows[0]);
 }));
 
@@ -599,6 +610,7 @@ router.put('/:id/items', requireStaffAuth, notifyOrdersChanged, asyncHandler(asy
     );
     const updated = { ...updatedRows[0], items: itemsRes.rows, previous_total: previousTotal };
     broadcast('print-order', updated); // جهاز الطباعة بيطبع النسخة المعدّلة للمطبخ
+    delivery.notifyFollowUp(order.id, 'update'); // الديلفري بيوصله النسخة المعدّلة (لو كان وصله الطلب)
     res.json(updated);
   } catch (err) {
     await client.query('ROLLBACK');
@@ -662,6 +674,7 @@ router.patch('/:id/status', requireAnyAuth, notifyOrdersChanged, asyncHandler(as
     isCancelling ? [status, req.params.id, actorName, cancelReason || ''] : [status, req.params.id]
   );
   if (result.rows.length === 0) return res.status(404).json({ error: 'الطلب مش موجود' });
+  if (isCancelling) delivery.notifyFollowUp(result.rows[0].id, 'cancel'); // الديلفري ما يطلع على طلب ملغي
   res.json(result.rows[0]);
 }));
 

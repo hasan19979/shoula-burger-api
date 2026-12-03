@@ -95,7 +95,7 @@ router.post('/orders/:id/confirm', requireStaffAuth, asyncHandler(async (req, re
   if (!order) return res.status(409).json({ error: 'الطلب انلغى — ما بينفع يتأكد' });
   const { rows: items } = await pool.query('SELECT * FROM order_items WHERE order_id = $1 ORDER BY id', [order.id]);
   const full = { ...order, items };
-  if (rows[0].awaiting_wa) broadcast('new-order', full);
+  if (rows[0].awaiting_wa) { broadcast('new-order', full); require('../delivery').notifyNew(order.id); }
   res.json(full);
 }));
 
@@ -127,6 +127,7 @@ router.post('/orders/:id/eta', requireStaffAuth, asyncHandler(async (req, res) =
     [minutes, req.staff?.name || null, order.id]
   );
   broadcast('order-whatsapp', rows[0]); // باقي الأجهزة بتشوف إنه انبعت
+  require('../delivery').notifyFollowUp(order.id, 'eta'); // الديلفري كمان بيعرف الوقت الجديد
   res.json(rows[0]);
 }));
 

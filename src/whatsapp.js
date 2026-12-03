@@ -97,6 +97,15 @@ async function sendText(number, text) {
   });
 }
 
+/** استفتاء (أزرار اختيار) — الطريقة التفاعلية يلي بتشتغل على واتساب العادي (الأزرار الحقيقية بتنعرض بس على Cloud API) */
+async function sendPoll(number, name, values) {
+  const c = config();
+  return evoFetch(`/message/sendPoll/${encodeURIComponent(c.instance)}`, {
+    method: 'POST',
+    body: { number, name, selectableCount: 1, values, delay: 800 },
+  });
+}
+
 /**
  * أرقام جوال وأوريدو (059/056) ممكن يكون الواتساب عليها مسجّل على 970 أو على 972 —
  * كثير ناس بفلسطين مسجّلين واتساب على 972 مع إنه الشريحة فلسطينية. فمنجرب الاثنين.
@@ -180,4 +189,4 @@ function fillTemplate(template, vars) {
   return String(template || '').replace(/\{([^}]+)\}/g, (m, k) => (vars[k.trim()] !== undefined ? String(vars[k.trim()]) : m));
 }
 
-module.exports = { config, latinDigits, normalizePhone, phoneCandidates, sendText, sendToCustomer, connectionState, fillTemplate, getMediaBase64, targetOf, WhatsAppError };
+module.exports = { config, latinDigits, normalizePhone, phoneCandidates, sendText, sendPoll, sendToCustomer, connectionState, fillTemplate, getMediaBase64, targetOf, WhatsAppError };

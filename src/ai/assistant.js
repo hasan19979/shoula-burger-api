@@ -172,7 +172,7 @@ async function buildSystem(conv, cfg, guide, { menu, sandbox, prior } = {}) {
       '',
       '# أخذ الطلبات',
       '- لما الزبون يطلب أكل: استعمل update_order_draft بأرقام الأصناف [id] من المنيو. السعر والمجموع بيرجعوا من النظام — احكيهم للزبون زي ما هم بالضبط.',
-      '- اسأل عن الناقص بس: نوع الطلب (توصيل / سفري / بالمطعم)، والعنوان إذا توصيل، والاسم إذا مش معروف.',
+      '- اسأل عن الناقص بس: نوع الطلب (توصيل / سفري / طاولة)، والعنوان إذا توصيل، والاسم إذا مش معروف.',
       '- اعرض ملخص الطلب والمجموع واسأله يأكد. ما تستعمل place_order إلا بعد ما الزبون يأكد صراحة (مثلاً "تمام" أو "أكد").',
       !open ? '- المطعم مسكّر هلق: ما تاخد طلبات، احكيله إمتى بنفتح.' : ''
     );
@@ -290,7 +290,7 @@ async function priceDraft(args, menu) {
   });
   const type = ['delivery', 'takeaway', 'dine-in'].includes(args.order_type) ? args.order_type : null;
   const missing = [];
-  if (!type) missing.push('نوع الطلب (توصيل/سفري/بالمطعم)');
+  if (!type) missing.push('نوع الطلب (توصيل/سفري/طاولة)');
   if (type === 'delivery' && !String(args.address || '').trim()) missing.push('العنوان');
   return {
     draft: { items: payload, order_type: type, address: String(args.address || '').trim(), customer_name: String(args.customer_name || '').trim(), notes: String(args.notes || '').slice(0, 300), lines, total: priced.subtotal },
@@ -322,6 +322,7 @@ async function createOrderFromDraft(conv, draft, { by } = {}) {
     await client.query('COMMIT');
     const { rows: items } = await pool.query('SELECT * FROM order_items WHERE order_id = $1 ORDER BY id', [result.order.id]);
     broadcast('new-order', { ...result.order, ai_created: by !== 'staff', items });
+    require('../delivery').notifyNew(result.order.id);
     await store.updateConversation(conv.id, { draft_order: null });
     return { order: result.order };
   } catch (err) {

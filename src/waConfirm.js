@@ -65,12 +65,23 @@ async function confirmOrder(orderId, jid) {
 async function handleIncoming(payload) {
   lastWebhookAt = new Date().toISOString();
   const event = String(payload?.event || '').toLowerCase().replace(/_/g, '.');
-  if (event && event !== 'messages.upsert') return { ignored: 'event' };
+  if (event && event !== 'messages.upsert' && event !== 'messages.update') return { ignored: 'event' };
   const list = Array.isArray(payload?.data) ? payload.data : Array.isArray(payload?.data?.messages) ? payload.data.messages : [payload?.data];
   const results = [];
   for (const d of list) {
     const m = parseMessage(d);
     if (!m || m.isGroup || !m.jid || /@broadcast$/.test(m.jid)) continue;
+    // رد ديلفري (استلام / مشغول — من الاستفتاء أو كتابة) → ما بيروح للمساعد ولا لصندوق الزبائن
+    try {
+      const dr = await require('./delivery').onWebhook(d, m.text);
+      if (dr?.driver) {
+        results.push({ driver: dr });
+        continue;
+      }
+    } catch (err) {
+      console.error('[delivery] reply failed:', err.message);
+    }
+    if (event === 'messages.update') continue; // تحديثات (قراءة/أصوات) لغير الديلفري ما إلنا فيها
     // صندوق الرسائل + المساعد (كل رسالة — من الزبون أو من تلفون المطعم نفسه)
     try {
       await require('./ai/assistant').onIncoming(m);
@@ -99,7 +110,7 @@ async function handleIncoming(payload) {
       const { rows: items } = await pool.query('SELECT * FROM order_items WHERE order_id = $1 ORDER BY id', [order.id]);
       const full = { ...order, items };
       // كان مستني الرسالة → هلق بيطلع بالكاشير (مع الصوت)، وإلا بس منحدّث علامة "وصلت رسالته"
-      if (wasAwaiting) broadcast('new-order', full);
+      if (wasAwaiting) { broadcast('new-order', full); require('./delivery').notifyNew(order.id); }
       else broadcast('order-whatsapp', { id: order.id, eta_minutes: order.eta_minutes, eta_sent_at: order.eta_sent_at, ready_sent_at: order.ready_sent_at, wa_confirmed_at: order.wa_confirmed_at });
     }
     results.push({ orderNo, matched: true, released: wasAwaiting });

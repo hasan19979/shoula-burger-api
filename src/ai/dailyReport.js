@@ -314,7 +314,7 @@ function templateText(d) {
   L.push(`🧾 متوسط الفاتورة: ${money(d.avgTicket)}`);
   if (d.topProducts[0]) L.push(`🏆 أحسن صنف: ${d.topProducts[0].name} (${d.topProducts[0].qty})`);
   if (d.busiestHour) L.push(`⏰ أضغط ساعة: ${hourLabel(d.busiestHour.hour)} (${d.busiestHour.orders} طلب)${d.slowestHour ? ` • أهدى ساعة: ${hourLabel(d.slowestHour.hour)} (${d.slowestHour.orders})` : ''}`);
-  const typeNames = { 'dine-in': 'داخل', takeaway: 'سفري', delivery: 'توصيل', pos: 'كاشير' };
+  const typeNames = { 'dine-in': 'طاولة', takeaway: 'سفري', delivery: 'توصيل', pos: 'كاشير' };
   if (d.byType.length) L.push(`🛵 ${d.byType.map((t) => `${typeNames[t.type] || t.type} ${t.orders}`).join(' • ')}`);
   if (d.discounts > 0) L.push(`🏷️ خصومات: ${money(d.discounts)} على ${d.discountedOrders} طلب`);
   if (d.cancelled) L.push(`❌ ملغي: ${d.cancelled} (${money(d.cancelledAmount)})`);

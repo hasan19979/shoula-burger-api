@@ -618,3 +618,14 @@ CREATE VIEW ai_data.whatsapp_conversations AS
          last_message_at AT TIME ZONE 'Asia/Hebron' AS last_message_local_time
     FROM public.wa_conversations;
 CREATE VIEW ai_data.daily_reports AS SELECT day, sent_at, text FROM public.daily_reports;
+
+-- رسائل الديلفري على الواتساب: الإعدادات (أرقام الديلفري...) + مين وصله الطلب وإمتى
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS delivery_config JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_name TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_phones JSONB;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_sent_at TIMESTAMPTZ;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_error TEXT;
+-- الرسالة التفاعلية (استلام/مشغول): لمين انبعت الطلب وشو رد كل واحد، ومين أخده
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_offers JSONB;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_status TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_claimed_at TIMESTAMPTZ;
