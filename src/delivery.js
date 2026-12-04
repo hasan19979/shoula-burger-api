@@ -118,7 +118,8 @@ function tidy(lines) {
   return lines.filter((l, i, a) => !(l === '' && a[i - 1] === '')).join('\n').replace(/^\n+/, '').replace(/\n+$/, '');
 }
 function newMessage(o, cfg, currency) {
-  return tidy([`🛵 *طلب توصيل جديد #${o.order_no}*`, etaLine(o), '', ...details(o, cfg, currency)]);
+  // سطر الرد مكتوب دايماً — حتى لو الاستفتاء ما ظهر عند الديلفري، بيقدر يكتب الرد
+  return tidy([`🛵 *طلب توصيل جديد #${o.order_no}*`, etaLine(o), '', ...details(o, cfg, currency), '', '👇 اختار من الاستفتاء، أو اكتب: *استلام* / *مشغول*']);
 }
 
 /* ---------------- مساعدات ---------------- */
@@ -204,16 +205,16 @@ async function sendNew(orderId, { driverId, force = false } = {}) {
   const { ok, failed } = await sendAll(targets, (force && order.driver_sent_at ? '🔁 ' : '') + text);
   // الاستفتاء (استلام / مشغول) لكل واحد وصلته الرسالة
   const offers = [];
+  const pollErrors = [];
   for (const d of ok) {
     let pollId = null;
     try {
       const r = await wa.sendPoll(d.number, `طلب #${order.order_no} — بتاخده؟`, [OPT_TAKE, OPT_BUSY]);
       pollId = r?.key?.id || null;
     } catch (err) {
-      // نسخة Evolution ما بتدعم الاستفتاء — منطلب منه يكتب الرد
-      try {
-        await wa.sendText(d.number, '👈 رد بكلمة *استلام* إذا رح تاخده، أو *مشغول*');
-      } catch { /* وصلته الرسالة الأولى على الأقل */ }
+      // الاستفتاء ما انبعت (نسخة Evolution) — الرسالة الأولى فيها سطر "اكتب استلام / مشغول"، فالرد بيضل شغال
+      pollErrors.push(`الاستفتاء ما انبعت لـ${nameOf(d)}: ${err.message}`);
+      console.warn('[delivery] poll failed:', err.message);
     }
     offers.push({ id: d.id, name: nameOf(d), phone: d.phone, number: d.number, pollId, status: 'pending' });
   }
@@ -233,7 +234,7 @@ async function sendNew(orderId, { driverId, force = false } = {}) {
     `UPDATE orders SET driver_offers = $2::jsonb, driver_status = 'sent', driver_name = $3,
             driver_phones = $4::jsonb, driver_sent_at = now(), driver_claimed_at = NULL, driver_error = $5
       WHERE id = $1 RETURNING ${STATUS_COLS}`,
-    [order.id, JSON.stringify(offers), ok.map(nameOf).join('، '), JSON.stringify(ok.map((d) => d.number)), errText(failed)]
+    [order.id, JSON.stringify(offers), ok.map(nameOf).join('، '), JSON.stringify(ok.map((d) => d.number)), [errText(failed), ...pollErrors].filter(Boolean).join(' • ').slice(0, 300) || null]
   );
   return publish(rows[0]);
 }

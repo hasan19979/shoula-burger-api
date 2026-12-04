@@ -7,6 +7,8 @@ const wa = require('../whatsapp');
 const businessDay = require('../businessDay');
 const { broadcast } = require('../realtime');
 const waConfirm = require('../waConfirm');
+const aiStore = require('../ai/store');
+const ai = require('../ai/providers');
 const crypto = require('crypto');
 
 const router = express.Router();
@@ -75,16 +77,126 @@ function safeEqual(a, b) {
   const y = Buffer.from(String(b || ''));
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
+// آخر طلب webhook انرفض وليش — بيبيّن بـ"فحص الربط" (بدون ما نخزّن محتوى الرسائل)
+let lastRejected = null;
 router.post(['/webhook', '/webhook/:event'], asyncHandler(async (req, res) => {
   const secret = process.env.WA_WEBHOOK_SECRET;
   if (!secret) return res.status(503).json({ error: 'WA_WEBHOOK_SECRET مش محطوط على Render' });
-  if (!safeEqual(req.query.secret, secret)) return res.status(401).json({ error: 'unauthorized' });
+  if (!safeEqual(req.query.secret, secret)) {
+    lastRejected = { at: new Date().toISOString(), reason: 'secret' };
+    return res.status(401).json({ error: 'unauthorized' });
+  }
   const instance = req.body?.instance || req.body?.instanceName;
   const expected = wa.config().instance;
-  if (instance && expected && instance !== expected) return res.json({ ignored: 'instance' });
+  if (instance && expected && instance !== expected) {
+    lastRejected = { at: new Date().toISOString(), reason: 'instance', instance: String(instance).slice(0, 60) };
+    return res.json({ ignored: 'instance' });
+  }
   const body = req.params.event && !req.body?.event ? { ...req.body, event: req.params.event.replace(/-/g, '.') } : req.body;
   const result = await waConfirm.handleIncoming(body);
   res.json(result);
+}));
+
+/**
+ * GET /api/whatsapp/diagnose — "فحص الربط": بيمشي على كل حلقة بالسلسلة ويحكي وين انقطعت.
+ * Render ← Evolution ← الواتساب ← Webhook ← النظام ← المساعد
+ */
+router.get('/diagnose', requireStaffAuth, asyncHandler(async (req, res) => {
+  if (!['admin', 'manager'].includes(req.staff?.role)) return res.status(403).json({ error: 'للمدير بس' });
+  const checks = [];
+  const add = (key, ok, title, detail, fix) => checks.push({ key, ok, title, detail: detail || '', fix: fix || '' });
+  const c = wa.config();
+  const tail9 = (s) => String(s || '').replace(/\D/g, '').slice(-9);
+
+  add('env', c.ready, 'إعدادات Evolution على Render',
+    c.ready ? `${c.url} · Instance: ${c.instance}` : 'ناقص EVOLUTION_URL أو EVOLUTION_INSTANCE أو EVOLUTION_API_KEY',
+    c.ready ? '' : 'Render ← Environment: حطي القيم الثلاثة وSave');
+  if (!c.ready) return res.json({ checks });
+
+  // 1) السيرفر واصل؟
+  let reach = null;
+  try {
+    const r = await fetch(c.url, { signal: AbortSignal.timeout(10000) });
+    const j = await r.json().catch(() => ({}));
+    reach = { ok: r.ok, version: j.version || '' };
+  } catch (err) {
+    reach = { ok: false, error: err.message };
+  }
+  add('reach', !!reach.ok, 'سيرفر Evolution شغال وواصل', reach.ok ? `نسخة ${reach.version || '?'}` : `ما قدرنا نوصل: ${reach.error || ''}`,
+    reach.ok ? '' : 'تأكدي إنو الرابط صح وإنو السيرفر شغال (افتحيه بالمتصفح)');
+  if (!reach.ok) return res.json({ checks });
+
+  // 2) المفتاح + الـInstance + الاتصال
+  let state = null;
+  try {
+    const d = await wa.evoFetch(`/instance/connectionState/${encodeURIComponent(c.instance)}`);
+    state = d?.instance?.state || d?.state || null;
+    add('instance', true, 'المفتاح صح والـInstance موجود', c.instance);
+  } catch (err) {
+    add('instance', false, 'المفتاح أو اسم الـInstance', err.message,
+      /مفتاح/.test(err.message) ? 'EVOLUTION_API_KEY على Render لازم يكون نفس API Key Global تبع السيرفر' : `اسم الـInstance على Render (${c.instance}) لازم يكون نفس الاسم بالضبط على Evolution`);
+    return res.json({ checks, lastWebhookAt: waConfirm.stats().lastWebhookAt, lastRejected });
+  }
+  add('connected', state === 'open', 'الواتساب مربوط (مسحتي الـQR)', state ? `الحالة: ${state}` : 'ما عرفنا الحالة',
+    state === 'open' ? '' : 'افتحي لوحة Evolution ← Get QR Code وامسحيه من موبايل المطعم');
+
+  // 3) أي رقم مربوط؟ (هو الرقم يلي بيشتغل عليه المساعد)
+  try {
+    const list = await wa.evoFetch(`/instance/fetchInstances?instanceName=${encodeURIComponent(c.instance)}`);
+    const arr = Array.isArray(list) ? list : [list];
+    const inst = arr.map((x) => x?.instance || x).find((x) => (x?.instanceName || x?.name) === c.instance) || arr[0]?.instance || arr[0];
+    const owner = String(inst?.ownerJid || inst?.owner || inst?.number || '').split('@')[0];
+    const { rows } = await pool.query('SELECT whatsapp_number FROM settings WHERE id = 1');
+    const site = rows[0]?.whatsapp_number || '';
+    if (owner) {
+      const same = !site || tail9(owner) === tail9(site);
+      add('number', same, 'الرقم المربوط هو رقم المطعم', `مربوط: ${owner}${site ? ` · رقم المطعم بالإعدادات: ${site}` : ''}`,
+        same ? '' : 'الزبائن بيبعتوا على رقم الإعدادات، والمساعد على الرقم المربوط — لازم يكونوا نفس الرقم (اربطي الرقم الصح بالـQR)');
+    }
+  } catch { /* نسخ قديمة ما بترجّع الرقم */ }
+
+  // 4) الـWebhook على Evolution بيأشّر علينا؟
+  const secret = process.env.WA_WEBHOOK_SECRET || '';
+  try {
+    const w = await wa.evoFetch(`/webhook/find/${encodeURIComponent(c.instance)}`);
+    const hook = w?.webhook || w || {};
+    const url = String(hook.url || '');
+    const events = (hook.events || []).map((e) => String(e).toUpperCase().replace(/\./g, '_'));
+    const enabled = hook.enabled !== false && !!url;
+    const ours = /\/api\/whatsapp\/webhook/.test(url);
+    let sec = '';
+    try { sec = new URL(url).searchParams.get('secret') || ''; } catch { /* رابط مش صالح */ }
+    const secretOk = !!secret && sec === secret;
+    add('webhook', enabled && ours && secretOk, 'رابط الـWebhook على Evolution',
+      !url ? 'ما في رابط' : !enabled ? 'الـWebhook مطفي' : !ours ? 'الرابط مش لنظامك' : !secretOk ? 'الكلمة السرية بالرابط مش مطابقة' : 'صح',
+      enabled && ours && secretOk ? '' : 'انسخي "رابط الـWebhook" من هون والصقيه بإعدادات الـInstance على Evolution (Enabled)');
+    const hasUpsert = events.length === 0 || events.includes('MESSAGES_UPSERT');
+    add('events', hasUpsert, 'حدث MESSAGES_UPSERT مفعّل (الرسائل)', events.length ? events.join('، ') : 'كل الأحداث',
+      hasUpsert ? '' : 'فعّلي MESSAGES_UPSERT بإعدادات الـWebhook');
+    if (events.length && !events.includes('MESSAGES_UPDATE')) add('events2', false, 'حدث MESSAGES_UPDATE (استفتاء الديلفري)', 'مش مفعّل', 'فعّليه حتى يوصل اختيار الديلفري من الاستفتاء');
+    if (hook.webhookByEvents || hook.byEvents) add('byEvents', true, 'Webhook by Events', 'مفعّل — مقبول');
+  } catch (err) {
+    add('webhook', false, 'رابط الـWebhook على Evolution', `ما قدرنا نقرأه: ${err.message}`, 'تأكدي منه يدوياً بلوحة Evolution');
+  }
+
+  // 5) وصل اشي فعلاً؟
+  const { lastWebhookAt } = waConfirm.stats();
+  if (lastRejected && (!lastWebhookAt || lastRejected.at > lastWebhookAt)) {
+    add('rejected', false, 'Evolution بيبعت بس النظام رافض',
+      lastRejected.reason === 'secret' ? 'الكلمة السرية بالرابط غلط' : `جاي من Instance اسمه "${lastRejected.instance}" والنظام مستني "${c.instance}"`,
+      lastRejected.reason === 'secret' ? 'انسخي الرابط من جديد من هون' : `غيري EVOLUTION_INSTANCE على Render لـ "${lastRejected.instance}" أو العكس`);
+  }
+  add('received', !!lastWebhookAt, 'وصلت رسائل من Evolution للنظام',
+    lastWebhookAt ? `آخر وحدة: ${lastWebhookAt}` : 'ولا وحدة من آخر تشغيل للسيرفر',
+    lastWebhookAt ? '' : 'ابعتي "مرحبا" من رقم تاني لرقم المطعم وأعيدي الفحص');
+
+  // 6) المساعد
+  const cfg = await aiStore.getConfig();
+  const anyKey = ['anthropic', 'openai', 'gemini'].some((p) => ai.hasKey(p));
+  add('assistant', !!cfg.enabled && anyKey, 'المساعد الذكي مفعّل وبيرد',
+    !cfg.enabled ? 'المساعد مطفي' : !anyKey ? 'ما في مفتاح ذكاء اصطناعي على Render' : 'مفعّل',
+    !cfg.enabled ? 'الإعدادات ← الذكاء الاصطناعي ← شغّلي المساعد' : !anyKey ? 'ضيفي مفتاح (مثلاً GEMINI_API_KEY) على Render' : '');
+  res.json({ checks, lastWebhookAt, lastRejected });
 }));
 
 // POST /api/whatsapp/orders/:id/confirm — تأكيد يدوي من الكاشير (الرسالة وصلت بس ما انقرأ رقم الطلب منها)

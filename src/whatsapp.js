@@ -100,10 +100,15 @@ async function sendText(number, text) {
 /** استفتاء (أزرار اختيار) — الطريقة التفاعلية يلي بتشتغل على واتساب العادي (الأزرار الحقيقية بتنعرض بس على Cloud API) */
 async function sendPoll(number, name, values) {
   const c = config();
-  return evoFetch(`/message/sendPoll/${encodeURIComponent(c.instance)}`, {
-    method: 'POST',
-    body: { number, name, selectableCount: 1, values, delay: 800 },
-  });
+  const path = `/message/sendPoll/${encodeURIComponent(c.instance)}`;
+  try {
+    // Evolution v2
+    return await evoFetch(path, { method: 'POST', body: { number, name, selectableCount: 1, values, delay: 800 } });
+  } catch (err) {
+    if (err.notOnWhatsApp) throw err;
+    // Evolution v1 (شكل الطلب مختلف)
+    return evoFetch(path, { method: 'POST', body: { number, options: { delay: 800 }, pollMessage: { name, selectableCount: 1, values } } });
+  }
 }
 
 /**
@@ -189,4 +194,4 @@ function fillTemplate(template, vars) {
   return String(template || '').replace(/\{([^}]+)\}/g, (m, k) => (vars[k.trim()] !== undefined ? String(vars[k.trim()]) : m));
 }
 
-module.exports = { config, latinDigits, normalizePhone, phoneCandidates, sendText, sendPoll, sendToCustomer, connectionState, fillTemplate, getMediaBase64, targetOf, WhatsAppError };
+module.exports = { config, latinDigits, normalizePhone, phoneCandidates, sendText, sendPoll, sendToCustomer, connectionState, fillTemplate, getMediaBase64, targetOf, WhatsAppError, evoFetch };
