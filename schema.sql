@@ -629,3 +629,13 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_error TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_offers JSONB;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_status TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_claimed_at TIMESTAMPTZ;
+
+-- الوقت المقدّر: إعدادات الاقتراح التلقائي (قدرة المطبخ) + وقت الجاهزية الفعلي (بيتغيّر لما الكاشير تغيّر الوقت)
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS eta_config JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS eta_at TIMESTAMPTZ;
+
+-- البيع من الكاشير حتى لو الصنف "غير متوفر" (الموقع والمساعد بيضلوا ملتزمين بالتوفر)
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS pos_allow_out_of_stock BOOLEAN NOT NULL DEFAULT false;
+
+-- "خلص لليوم": الصنف غير متوفر لحد يوم العمل هاد، وبيرجع متوفر لحاله بأول يوم العمل الجاي
+ALTER TABLE products ADD COLUMN IF NOT EXISTS restock_on DATE;

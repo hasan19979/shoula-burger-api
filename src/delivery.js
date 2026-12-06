@@ -98,8 +98,8 @@ function isPaid(o) {
 }
 function etaLine(o) {
   if (!o.eta_minutes) return '';
-  const base = o.eta_sent_at ? new Date(o.eta_sent_at) : new Date(o.created_at);
-  return `⏰ جاهز تقريباً: *${clock(new Date(base.getTime() + o.eta_minutes * 60000))}*`;
+  const at = o.eta_at ? new Date(o.eta_at) : new Date((o.eta_sent_at ? new Date(o.eta_sent_at) : new Date(o.created_at)).getTime() + o.eta_minutes * 60000);
+  return `⏰ جاهز تقريباً: *${clock(at)}*`;
 }
 /** تفاصيل التوصيل — بدون الأصناف (الديلفري بيحتاج يعرف لوين وكم يحصّل بس) */
 function details(o, cfg, currency) {
@@ -362,10 +362,12 @@ async function onWebhook(d, text) {
   const driver = cfg.drivers.find((x) => tail9(x.phone) === st);
   if (!driver) return null;
   // رسائلنا نحنا للديلفري (أو علامات القراءة) — ما بتدخل صندوق الزبائن
-  if (d?.key?.fromMe || d?.fromMe) return { driver: true, ignored: 'own' };
+  if (d?.key?.fromMe || d?.fromMe) return { driver: true, driverInfo: driver, ignored: 'own' };
 
-  const action = readVote(d, st) || readText(text);
-  if (!action) return { driver: true, ignored: 'no-action' };
+  const vote = readVote(d, st);
+  const action = vote || readText(text);
+  const base = { driver: true, driverInfo: driver, viaPoll: !!vote, action };
+  if (!action) return { ...base, ignored: 'no-action' };
 
   // الطلب: من رقم الاستفتاء، وإلا آخر طلب مستني هالديلفري (آخر 6 ساعات)
   let order = null;
@@ -390,19 +392,19 @@ async function onWebhook(d, text) {
     );
     order = rows[0] || null;
   }
-  if (!order) return { driver: true, ignored: 'no-open-order' };
+  if (!order) return { ...base, orderNo: order?.order_no, ignored: 'no-open-order' };
   const offer = (order.driver_offers || []).find((x) => tail9(x.phone) === st);
-  if (!offer) return { driver: true, ignored: 'not-offered' };
+  if (!offer) return { ...base, orderNo: order?.order_no, ignored: 'not-offered' };
   if (order.status === 'cancelled') {
     await sendAll([offer], `❌ طلب #${order.order_no} انلغى`).catch(() => {});
-    return { driver: true, result: 'cancelled' };
+    return { ...base, orderNo: order?.order_no, result: 'cancelled' };
   }
   if (action === 'take') {
     if (order.driver_status === 'claimed') {
       if (offer.status !== 'accepted') await sendAll([offer], `↪️ طلب #${order.order_no} أخده ${order.driver_name} — لا تطلع عليه`).catch(() => {});
-      return { driver: true, result: 'already' };
+      return { ...base, orderNo: order?.order_no, result: 'already' };
     }
-    return { driver: true, ...(await claim(order, offer)) };
+    return { ...base, orderNo: order.order_no, ...(await claim(order, offer)) };
   }
   if (offer.status === 'accepted') {
     // كان آخده وهلأ بيحكي مشغول → الطلب برجع مفتوح للكاشير (أحمر) لتبعته لغيره
@@ -413,10 +415,71 @@ async function onWebhook(d, text) {
     );
     await sendAll([offer], `👍 تمام — طلب #${order.order_no} رجع للمطعم`).catch(() => {});
     publish(rows[0]);
-    return { driver: true, result: 'released' };
+    return { ...base, orderNo: order?.order_no, result: 'released' };
   }
-  if (offer.status !== 'pending') return { driver: true, ignored: 'answered' };
-  return { driver: true, ...(await busy(order, offer)) };
+  if (offer.status !== 'pending') return { ...base, orderNo: order?.order_no, ignored: 'answered' };
+  return { ...base, orderNo: order.order_no, ...(await busy(order, offer)) };
+}
+
+/* ---------------- للمساعد الذكي: محادثة الديلفري ---------------- */
+/** هاد الرقم ديلفري؟ (رسائل الديلفري بتنفهم بسياق طلباته، مش كزبون) */
+async function driverForJid(jid) {
+  const cfg = await getConfig();
+  if (!cfg.enabled || !cfg.drivers.length) return null;
+  const st = tail9(String(jid || '').split('@')[0]);
+  if (!st) return null;
+  return cfg.drivers.find((x) => tail9(x.phone) === st) || null;
+}
+/** طلبات الديلفري المفتوحة (آخر 12 ساعة): يلي أخدها أو يلي انعرضت عليه */
+async function driverOrders(driver) {
+  const st = tail9(driver.phone);
+  const { rows } = await pool.query(
+    `SELECT * FROM orders WHERE order_type = 'delivery' AND driver_sent_at > now() - interval '12 hours'
+        AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(driver_offers, '[]'::jsonb)) x
+                     WHERE right(regexp_replace(x->>'phone', '\\D', '', 'g'), 9) = $1)
+      ORDER BY driver_sent_at DESC LIMIT 8`,
+    [st]
+  );
+  const currency = await currencyOf();
+  return rows.map((o) => {
+    const offer = (o.driver_offers || []).find((x) => tail9(x.phone) === st) || {};
+    const ready = o.kitchen_status === 'ready' || o.kitchen_status === 'served' || !!o.ready_sent_at;
+    return {
+      order_no: o.order_no,
+      الحالة: o.status === 'cancelled' ? 'ملغي' : ready ? 'جاهز للاستلام' : 'بالتحضير',
+      إله: offer.status === 'accepted' ? 'أخده هو' : o.driver_status === 'claimed' ? `أخده ${o.driver_name}` : offer.status === 'busy' ? 'حكى مشغول' : 'لسا ما رد',
+      الزبون: realName(o.customer_name) || null,
+      تلفون_الزبون: realPhone(o.customer_phone) || null,
+      العنوان: o.address || null,
+      ملاحظة: o.notes || null,
+      الحساب: isPaid(o) ? `مدفوع (${money(o.total)} ${currency}) — لا يحصّل` : `يحصّل ${money(o.total)} ${currency}`,
+      جاهز_تقريباً: etaLine(o).replace(/[*⏰]/g, '').replace('جاهز تقريباً:', '').trim() || null,
+    };
+  });
+}
+/** المساعد بينفّذ رد الديلفري (استلام / مشغول) لما يفهمه من كلام عادي */
+async function driverAct(driver, orderNo, action) {
+  const st = tail9(driver.phone);
+  const { rows } = await pool.query(
+    `SELECT * FROM orders WHERE order_no = $1 AND driver_sent_at > now() - interval '12 hours' ORDER BY id DESC LIMIT 1`,
+    [String(orderNo || '').replace(/^#/, '').trim()]
+  );
+  const order = rows[0];
+  if (!order) return { error: 'ما لقيت هالطلب بطلبات الديلفري' };
+  const offer = (order.driver_offers || []).find((x) => tail9(x.phone) === st);
+  if (!offer) return { error: 'هاد الطلب ما انعرض على هاد الديلفري' };
+  if (order.status === 'cancelled') return { error: 'الطلب ملغي' };
+  if (action === 'take') {
+    if (order.driver_status === 'claimed') return offer.status === 'accepted' ? { ok: true, note: 'هو آخده أصلاً' } : { error: `الطلب أخده ${order.driver_name}` };
+    const r = await claim(order, offer);
+    return r.result === 'claimed' ? { ok: true, note: 'الطلب صار إله وانبعتله تأكيد' } : { error: 'الطلب راح لغيره' };
+  }
+  if (action === 'busy') {
+    if (offer.status === 'busy') return { ok: true, note: 'مسجّل مشغول أصلاً' };
+    await busy(order, offer);
+    return { ok: true, note: 'انسجّل إنه مشغول' };
+  }
+  return { error: 'action لازم take أو busy' };
 }
 
 /* ---------------- رسائل المتابعة ---------------- */
@@ -461,4 +524,4 @@ function later(fn) {
 const notifyNew = (id, opts) => later(() => sendNew(id, opts));
 const notifyFollowUp = (id, kind) => later(() => sendFollowUp(id, kind));
 
-module.exports = { getConfig, saveConfig, sendNew, sendFollowUp, notifyNew, notifyFollowUp, onWebhook, newMessage, readVote, readText, DEFAULT_CONFIG, OPT_TAKE, OPT_BUSY };
+module.exports = { getConfig, saveConfig, sendNew, sendFollowUp, notifyNew, notifyFollowUp, onWebhook, driverForJid, driverOrders, driverAct, newMessage, readVote, readText, DEFAULT_CONFIG, OPT_TAKE, OPT_BUSY };

@@ -71,11 +71,13 @@ async function handleIncoming(payload) {
   for (const d of list) {
     const m = parseMessage(d);
     if (!m || m.isGroup || !m.jid || /@broadcast$/.test(m.jid)) continue;
-    // رد ديلفري (استلام / مشغول — من الاستفتاء أو كتابة) → ما بيروح للمساعد ولا لصندوق الزبائن
+    // محادثة ديلفري: الرد (استلام / مشغول) بيتنفّذ، وكل المحادثة بتبين بصندوق المحادثات،
+    // والمساعد بيفهم باقي كلامه بسياق طلباته (مش كزبون)
     try {
       const dr = await require('./delivery').onWebhook(d, m.text);
       if (dr?.driver) {
-        results.push({ driver: dr });
+        await require('./ai/assistant').onDriverMessage(m, dr, event);
+        results.push({ driver: { ...dr, driverInfo: undefined } });
         continue;
       }
     } catch (err) {

@@ -58,10 +58,16 @@ async function insertOrderItems(client, orderId, preparedItems) {
   }
 }
 
+async function posAllowsOutOfStock(client) {
+  const { rows } = await client.query('SELECT pos_allow_out_of_stock FROM settings WHERE id = 1');
+  return !!rows[0]?.pos_allow_out_of_stock;
+}
+
 // تسعير أصناف الطلب من قاعدة البيانات — مشترك بين إنشاء طلب جديد وتعديل طلب موجود،
 // حتى يستحيل يتسعّر الطلب المعدّل بطريقة مختلفة عن الجديد
 // allowPriceOverride: الكاشير بس (طلب من الكاشير أو تعديل طلب) — طلبات الموقع ما بتقدر تغيّر السعر أبداً
-async function priceOrderItems(client, items, { allowPriceOverride = false } = {}) {
+async function priceOrderItems(client, items, { allowPriceOverride = false, allowOutOfStock = false } = {}) {
+  await require('../restock').restockDue();
   const productIds = items.map(i => i.productId);
   const { rows: dbProducts } = await client.query(
     `SELECT p.id, p.name, p.price, p.in_stock, COALESCE(c.print_order, 999) AS category_print_order, c.name AS category_name
@@ -111,7 +117,7 @@ async function priceOrderItems(client, items, { allowPriceOverride = false } = {
   for (const item of items) {
     const product = productById[item.productId];
     if (!product) return { error: { status: 400, message: `صنف غير موجود (id: ${item.productId})` } };
-    if (!product.in_stock) return { error: { status: 409, message: `الصنف "${product.name}" نفذت كميته حالياً` } };
+    if (!product.in_stock && !allowOutOfStock) return { error: { status: 409, message: `الصنف "${product.name}" نفذت كميته حالياً` } };
     const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
 
     const selectedOptions = (item.modifierOptionIds || []).map(id => modifierOptionsById[id]).filter(Boolean);
@@ -202,7 +208,9 @@ async function buildAndSaveOrder(client, opts) {
     createdAt, offlineRef, awaitingWa
   } = opts;
 
-  const priced = await priceOrderItems(client, items, { allowPriceOverride: orderSource === 'pos' });
+  // الكاشير بتقدر تبيع صنف "غير متوفر" لو الخيار مفعّل بالإعدادات — طلبات الموقع والواتساب لا
+  const allowOutOfStock = orderSource === 'pos' && (await posAllowsOutOfStock(client));
+  const priced = await priceOrderItems(client, items, { allowPriceOverride: orderSource === 'pos', allowOutOfStock });
   if (priced.error) return priced;
   const { subtotal, preparedItems } = priced;
 
@@ -425,8 +433,9 @@ router.post('/pos', requireStaffAuth, asyncHandler(async (req, res) => {
     // الوقت المقدّر لتجهيز الطلب (من شاشة الدفع) — بيطلع بالفاتورة وإعادة الطباعة
     const eta = Math.round(Number(etaMinutes));
     if (Number.isFinite(eta) && eta > 0 && eta <= 300) {
-      await client.query('UPDATE orders SET eta_minutes = $1 WHERE id = $2', [eta, result.order.id]);
+      const r = await client.query('UPDATE orders SET eta_minutes = $1, eta_at = created_at + make_interval(mins => $1) WHERE id = $2 RETURNING eta_at', [eta, result.order.id]);
       result.order.eta_minutes = eta;
+      result.order.eta_at = r.rows[0]?.eta_at || null;
     }
 
     await deductForOrderItems(client, items);
@@ -542,7 +551,7 @@ router.put('/:id/items', requireStaffAuth, notifyOrdersChanged, asyncHandler(asy
     if (!order) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'الطلب مش موجود' }); }
     if (order.status === 'cancelled') { await client.query('ROLLBACK'); return res.status(409).json({ error: 'ما بينفع تعدّلي طلب ملغي' }); }
 
-    const priced = await priceOrderItems(client, items, { allowPriceOverride: true });
+    const priced = await priceOrderItems(client, items, { allowPriceOverride: true, allowOutOfStock: await posAllowsOutOfStock(client) });
     if (priced.error) { await client.query('ROLLBACK'); return res.status(priced.error.status).json({ error: priced.error.message }); }
     const { subtotal, preparedItems } = priced;
 

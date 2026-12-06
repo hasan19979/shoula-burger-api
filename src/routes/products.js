@@ -62,6 +62,7 @@ async function attachIngredients(products, hideForWebsite) {
 
 // GET /api/products — عام. فلاتر اختيارية: ?category=slug&inStockOnly=true
 router.get('/', asyncHandler(async (req, res) => {
+  await require('../restock').restockDue(); // "خلص لليوم" بيرجع متوفر بيوم العمل الجاي
   const { category, inStockOnly } = req.query;
   const conditions = [];
   const params = [];
@@ -185,6 +186,7 @@ router.put('/:id', requireAnyAuth, asyncHandler(async (req, res) => {
       sets.push(`${key} = $${params.length}`);
     }
   }
+  if (fields.in_stock !== undefined) sets.push('restock_on = NULL'); // تغيير يدوي للتوفر بيلغي "خلص لليوم"
   sets.push(`updated_at = now()`);
 
   const client = await pool.connect();
@@ -260,12 +262,20 @@ router.put('/:id', requireAnyAuth, asyncHandler(async (req, res) => {
 
 // PATCH /api/products/:id/stock — محمي، تحديث سريع لحالة التوفر (يستخدم من زر "نفذت الكمية" باللوحة)
 router.patch('/:id/stock', requireAnyAuth, asyncHandler(async (req, res) => {
-  const { in_stock, stock_quantity } = req.body || {};
-  const result = await pool.query(
-    `UPDATE products SET in_stock = COALESCE($1, in_stock), stock_quantity = $2, updated_at = now()
-     WHERE id = $3 RETURNING *`,
-    [in_stock, stock_quantity ?? null, req.params.id]
-  );
+  const { in_stock, stock_quantity, out_for_today } = req.body || {};
+  // out_for_today: "خلص لليوم" — غير متوفر، وبيرجع لحاله بأول يوم العمل الجاي
+  // أي تغيير تاني يدوي بيلغي الرجوع التلقائي
+  const result = out_for_today
+    ? await pool.query(
+        `UPDATE products SET in_stock = false, restock_on = ai_data.business_day(now()) + 1, updated_at = now()
+          WHERE id = $1 RETURNING *`,
+        [req.params.id]
+      )
+    : await pool.query(
+        `UPDATE products SET in_stock = COALESCE($1, in_stock), stock_quantity = $2, restock_on = NULL, updated_at = now()
+         WHERE id = $3 RETURNING *`,
+        [in_stock, stock_quantity ?? null, req.params.id]
+      );
   if (result.rows.length === 0) return res.status(404).json({ error: 'الصنف مش موجود' });
   res.json(result.rows[0]);
 }));

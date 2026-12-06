@@ -220,25 +220,12 @@ router.post('/orders/:id/eta', requireStaffAuth, asyncHandler(async (req, res) =
   if (order.eta_sent_at && !req.body?.force) {
     return res.status(409).json({ error: `انبعت الوقت قبل (${order.eta_minutes} دقيقة). اكبسي "إرسال مرة تانية" إذا بدك تبعتي وقت جديد.`, code: 'ALREADY_SENT' });
   }
-  const text = wa.fillTemplate(settings.wa_eta_template || DEFAULT_ETA, {
-    'الاسم': firstName(order.customer_name),
-    'رقم_الطلب': order.order_no,
-    'الدقائق': minutes,
-    'الوقت': clockAfter(minutes),
-    'المطعم': settings.restaurant_name || '',
-  });
-  let target;
+  let rows;
   try {
-    target = await wa.sendToCustomer(order.customer_phone, text, order.wa_jid);
+    rows = await sendEta(order.id, minutes, req.staff?.name, { order, settings });
   } catch (err) {
     return sendError(res, err);
   }
-  logToInbox(order, target, text, req.staff?.name);
-  const { rows } = await pool.query(
-    'UPDATE orders SET eta_minutes = $1, eta_sent_at = now(), eta_sent_by = $2 WHERE id = $3 RETURNING id, eta_minutes, eta_sent_at, ready_sent_at',
-    [minutes, req.staff?.name || null, order.id]
-  );
-  broadcast('order-whatsapp', rows[0]); // باقي الأجهزة بتشوف إنه انبعت
   require('../delivery').notifyFollowUp(order.id, 'eta'); // الديلفري كمان بيعرف الوقت الجديد
   res.json(rows[0]);
 }));
@@ -292,6 +279,30 @@ router.post('/test', requireStaffAuth, requireStaffRole('admin', 'manager'), asy
   res.json({ ok: true, number });
 }));
 
+
+/** بيبعت رسالة الوقت للزبون وبيحفظ الوقت على الطلب (من زر "إرسال الوقت" أو "تغيير الوقت") */
+async function sendEta(orderId, minutes, staffName, preloaded) {
+  const { order, settings } = preloaded || (await loadOrderAndSettings(orderId));
+  if (!order) throw new wa.WhatsAppError('الطلب مش موجود', 404);
+  const text = wa.fillTemplate(settings.wa_eta_template || DEFAULT_ETA, {
+    'الاسم': firstName(order.customer_name),
+    'رقم_الطلب': order.order_no,
+    'الدقائق': minutes,
+    'الوقت': clockAfter(minutes),
+    'المطعم': settings.restaurant_name || '',
+  });
+  const target = await wa.sendToCustomer(order.customer_phone, text, order.wa_jid);
+  logToInbox(order, target, text, staffName);
+  const { rows } = await pool.query(
+    `UPDATE orders SET eta_minutes = $1, eta_sent_at = now(), eta_sent_by = $2, eta_at = now() + make_interval(mins => $1)
+      WHERE id = $3 RETURNING id, eta_minutes, eta_sent_at, eta_at, ready_sent_at`,
+    [minutes, staffName || null, order.id]
+  );
+  broadcast('order-whatsapp', rows[0]); // باقي الأجهزة بتشوف إنه انبعت
+  return rows;
+}
+
 module.exports = router;
+module.exports.sendEta = sendEta;
 module.exports.DEFAULT_ETA = DEFAULT_ETA;
 module.exports.DEFAULT_READY = DEFAULT_READY;

@@ -38,6 +38,72 @@ async function onIncoming(m) {
   scheduleReply(conv.id);
 }
 
+/* ---------- محادثة ديلفري ---------- */
+const ACTION_AR = { claimed: 'أخد الطلب ✅', busy: 'مشغول ⛔', released: 'تراجع ورجّع الطلب', 'too-late': 'حاول ياخده بس كان انأخد', already: 'كان آخده', cancelled: 'رد على طلب ملغي' };
+/**
+ * رسائل الديلفري: بتنحفظ بالصندوق (باسم "🛵 فلان"). رده على الطلب (استلام/مشغول) بيبين كملاحظة.
+ * أي كلام تاني (وين العنوان؟ الزبون ما برد...) المساعد بيرد عليه بسياق طلباته.
+ */
+async function onDriverMessage(m, dr, event) {
+  const driver = dr.driverInfo || {};
+  const conv = await store.upsertConversation(m.jid, { name: `🛵 ${driver.name || 'ديلفري'}` });
+  if (dr.ignored === 'own') {
+    // رسائلنا للديلفري (تفاصيل الطلب / الاستفتاء / التأكيد) — منحفظها بدون ما نطفي المساعد
+    const raw = m.raw?.message || {};
+    const poll = raw.pollCreationMessageV3 || raw.pollCreationMessage || raw.pollCreationMessageV2;
+    const body = m.text || (poll ? `📊 ${poll.name || 'استفتاء'}: ${(poll.options || []).map((o) => o.optionName).join(' / ')}` : '');
+    if (body && event !== 'messages.update') await store.addMessage(conv.id, { direction: 'out', kind: 'text', body, sender: 'system', sender_name: 'رسائل الديلفري', wa_id: m.id });
+    return;
+  }
+  // اختيار من الاستفتاء (ما في نص) أو رد مفهوم ("استلام"/"مشغول")
+  if (dr.result) {
+    if (m.text && event !== 'messages.update') await store.addMessage(conv.id, { direction: 'in', kind: m.kind, body: m.text, sender: 'customer', wa_id: m.id });
+    await store.addMessage(conv.id, { direction: 'note', sender: 'system', body: `🛵 ${driver.name || 'الديلفري'}: ${ACTION_AR[dr.result] || dr.result}${dr.orderNo ? ` — طلب #${dr.orderNo}` : ''}${dr.viaPoll ? ' (من الاستفتاء)' : ''}` });
+    return;
+  }
+  if (event === 'messages.update') return; // تحديث بدون رسالة (قراءة/صوت ما انفهم)
+  const saved = await store.addMessage(conv.id, { direction: 'in', kind: m.kind, body: m.text, sender: 'customer', wa_id: m.id });
+  if (!saved) return;
+  if (m.kind === 'image' || m.kind === 'audio') processMedia(saved, m.raw).catch((err) => console.error('[ai] media:', err.message));
+  scheduleReply(conv.id);
+}
+
+const DRIVER_TOOLS = [
+  {
+    name: 'driver_order_action',
+    description: 'تسجيل رد الديلفري على طلب: take = بياخده/استلمه، busy = مشغول ومش رح ياخده. استعملها بس لما يكون واضح من كلامه.',
+    parameters: {
+      type: 'object',
+      properties: { order_no: { type: 'string', description: 'رقم الطلب مثل 1203-005' }, action: { type: 'string', description: 'take أو busy' } },
+      required: ['order_no', 'action'],
+    },
+  },
+  {
+    name: 'handoff_to_human',
+    description: 'تحويل لموظف المطعم: مشكلة بالتوصيل (الزبون ما برد، العنوان غلط، الزبون رفض، حادث...)، أو أي إشي ما بتقدر تحله.',
+    parameters: { type: 'object', properties: { reason: { type: 'string', description: 'المشكلة باختصار مع رقم الطلب' } }, required: ['reason'] },
+  },
+];
+
+async function driverSystem(driver, orders) {
+  const { rows } = await pool.query('SELECT * FROM settings WHERE id = 1');
+  const s = rows[0] || {};
+  return [
+    `إنت مساعد مطعم ${s.restaurant_name || ''} على الواتساب، وهلأ بتحكي مع **الديلفري (السائق) ${driver.name || ''}** — مش زبون.`,
+    `${s.address ? `عنوان المطعم: ${s.address}.` : ''} ${s.phone ? `تلفون المطعم: ${s.phone}.` : ''}`,
+    '',
+    '# شغلك',
+    '- ساعده بطلبات التوصيل تبعته بس: العنوان، تلفون الزبون واسمه، كم يحصّل، إذا الطلب جاهز، الوقت المقدّر.',
+    '- إذا حكى إنه رح ياخد طلب (مثلاً "تمام جاي"، "بستلمه") أو إنه مشغول: استعمل driver_order_action برقم الطلب الصح. إذا عنده أكثر من طلب مستني رده وما وضّح أي واحد، اسأله.',
+    '- إذا في مشكلة بالتوصيل (الزبون ما برد، العنوان مش واضح، الزبون رفض الطلب، تأخير كبير، مصاري): طمّنه بجملة واستعمل handoff_to_human مع رقم الطلب والمشكلة — الموظف بيتابع.',
+    '- لا تاخد منه طلبات أكل ولا تعطيه معلومات عن زبائن أو طلبات مش إله.',
+    '- ردود قصيرة جداً وعملية، بالعامية.',
+    '',
+    '# طلباته (آخر 12 ساعة)',
+    orders.length ? JSON.stringify(orders, null, 1) : 'ما في طلبات معروضة عليه هلأ.',
+  ].join('\n');
+}
+
 async function processMedia(message, raw) {
   const cfg = await store.getConfig();
   const which = message.kind === 'image' ? cfg.vision : cfg.audio;
@@ -101,6 +167,7 @@ async function scheduleAllows(cfg) {
 
 /* ---------- المنيو والسياق ---------- */
 async function loadMenu() {
+  await require('../restock').restockDue();
   const { attachIngredients } = require('../routes/products');
   const { rows } = await pool.query(
     `SELECT p.*, c.name AS category_name FROM products p JOIN categories c ON c.id = p.category_id ORDER BY c.sort_order NULLS LAST, p.sort_order, p.id`
@@ -478,17 +545,42 @@ async function replyNow(conversationId) {
       await new Promise((r) => setTimeout(r, 2000));
     }
 
-    const guide = await store.getGuide();
-    const menu = await loadMenu();
+    const delivery = require('../delivery');
+    const driver = await delivery.driverForJid(conv.jid);
     const { turns, prior } = await historyOf(conversationId);
     if (!turns.length) return;
-    const system = await buildSystem(conv, cfg, guide, { menu, prior });
     const state = {};
+    let system;
+    let tools;
+    let execTool;
+    if (driver) {
+      // محادثة ديلفري: سياق طلباته وأدوات الديلفري بس
+      system = await driverSystem(driver, await delivery.driverOrders(driver));
+      tools = DRIVER_TOOLS;
+      execTool = async (name, args) => {
+        if (name === 'driver_order_action') {
+          const r = await delivery.driverAct(driver, args.order_no, args.action);
+          if (r.ok) await store.addMessage(conversationId, { direction: 'note', sender: 'system', body: `🛵 ${driver.name}: ${args.action === 'take' ? 'أخد الطلب ✅' : 'مشغول ⛔'} — طلب #${args.order_no} (فهمها المساعد من كلامه)` });
+          return r;
+        }
+        if (name === 'handoff_to_human') {
+          state.handoff = String(args.reason || 'الديلفري بحاجة لموظف').slice(0, 200);
+          return { ok: true, message: 'تم. احكيله إنه المطعم رح يتابع معه هلأ.' };
+        }
+        return { error: 'أداة مش معروفة' };
+      };
+    } else {
+      const guide = await store.getGuide();
+      const menu = await loadMenu();
+      system = await buildSystem(conv, cfg, guide, { menu, prior });
+      tools = TOOLS;
+      execTool = makeExecTool(conv, cfg, menu, state);
+    }
     let out;
     try {
       out = await ai.runAgent({
         provider: cfg.chat.provider, model: cfg.chat.model, system, history: turns,
-        tools: TOOLS, execTool: makeExecTool(conv, cfg, menu, state), kind: 'chat',
+        tools, execTool, kind: 'chat',
       });
     } catch (err) {
       await store.updateConversation(conversationId, { needs_human: true, needs_human_reason: `المساعد ما قدر يرد: ${err.message}`.slice(0, 200) });
@@ -566,4 +658,5 @@ async function sandboxReply({ messages, provider, model }) {
 }
 
 module.exports = {
+  onDriverMessage,
   RETURN_MARK, onIncoming, replyNow, scheduleReply, sendOut, createOrderFromDraft, sandboxReply, loadMenu, TOOLS };

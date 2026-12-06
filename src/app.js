@@ -90,6 +90,7 @@ app.use('/api/admin', require('./routes/admin'));
 app.use('/api/whatsapp', require('./routes/whatsapp')); // رسائل للزبائن عبر Evolution API
 app.use('/api/inbox', require('./routes/inbox')); // صندوق رسائل الواتساب
 app.use('/api/delivery', require('./routes/delivery')); // رسائل الديلفري على الواتساب
+app.use('/api/eta', require('./routes/eta')); // الوقت المقدّر: اقتراح تلقائي + تغيير الوقت
 // نبضة التقرير اليومي — لخدمة خارجية (مثلاً cron-job.org) تصحّي السيرفر بعد السكّرة. محمية بنفس سر الـ webhook
 app.get('/api/ai-tick', async (req, res) => {
   const secret = process.env.WA_WEBHOOK_SECRET;
