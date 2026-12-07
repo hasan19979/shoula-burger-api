@@ -175,6 +175,55 @@ router.post('/messages/:id/correct', asyncHandler(async (req, res) => {
   res.json({ ok: true });
 }));
 
+const managerOnly = (req, res) => {
+  if (['admin', 'manager'].includes(req.staff?.role)) return false;
+  res.status(403).json({ error: 'الحذف للمدير بس' });
+  return true;
+};
+
+// DELETE /api/inbox/messages/:id — حذف رسالة من صندوق المحادثات (من النظام بس — مش من موبايل الزبون)
+router.delete('/messages/:id', asyncHandler(async (req, res) => {
+  if (managerOnly(req, res)) return;
+  const { rows } = await pool.query('DELETE FROM wa_messages WHERE id = $1 RETURNING id, conversation_id', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'الرسالة مش موجودة' });
+  const convId = rows[0].conversation_id;
+  // آخر رسالة بالقائمة
+  await pool.query(
+    `UPDATE wa_conversations c SET last_preview = COALESCE((SELECT left(COALESCE(NULLIF(m.body, ''), m.media_note, ''), 120)
+       FROM wa_messages m WHERE m.conversation_id = c.id AND m.direction <> 'note' ORDER BY m.id DESC LIMIT 1), '')
+      WHERE c.id = $1`,
+    [convId]
+  );
+  require('../realtime').broadcast('inbox-changed', { conversationId: convId });
+  res.json({ ok: true });
+}));
+
+// DELETE /api/inbox/conversations/:id — حذف محادثة كاملة (برسائلها). لو الزبون بعت بعدين بتبلش محادثة جديدة.
+router.delete('/conversations/:id', asyncHandler(async (req, res) => {
+  if (managerOnly(req, res)) return;
+  const { rowCount } = await pool.query('DELETE FROM wa_conversations WHERE id = $1', [req.params.id]);
+  if (!rowCount) return res.status(404).json({ error: 'المحادثة مش موجودة' });
+  require('../realtime').broadcast('inbox-changed', { conversationId: Number(req.params.id), deleted: true });
+  res.json({ ok: true });
+}));
+
+// POST /api/inbox/learn/suggest { conversationIds?: [], limit? } — اقتراحات للدليل من محادثات قديمة
+router.post('/learn/suggest', asyncHandler(async (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.conversationIds) ? req.body.conversationIds.map(Number).filter(Boolean) : [];
+    res.json(await require('../ai/learn').suggest({ conversationIds: ids, limit: req.body?.limit }));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+// POST /api/inbox/learn/apply { faqs, examples, rules } — بيضيف المختار للدليل
+router.post('/learn/apply', asyncHandler(async (req, res) => {
+  const b = req.body || {};
+  const v = await require('../ai/learn').apply({ faqs: b.faqs || [], examples: b.examples || [], rules: b.rules || [] }, req.staff?.name);
+  res.json({ ok: true, version: v.id });
+}));
+
 // POST /api/inbox/conversations/:id/create-order — الموظف بيعتمد الطلب يلي جهّزه المساعد
 router.post('/conversations/:id/create-order', asyncHandler(async (req, res) => {
   const conv = await loadConv(req.params.id);

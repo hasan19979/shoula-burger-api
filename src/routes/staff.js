@@ -7,6 +7,8 @@ const requireAnyAuth = require('../middleware/anyAuth');
 const requireStaffAuth = require('../middleware/staffAuth');
 const { requireStaffRole } = requireStaffAuth;
 const sessions = require('../sessions');
+const { cleanPages } = require('../pages');
+const COLS = 'id, name, role, active, hourly_rate, extra_pages, blocked_pages, created_at';
 
 const router = express.Router();
 
@@ -44,7 +46,7 @@ router.post('/login', asyncHandler(async (req, res) => {
           since: result.conflict.since,
         });
       }
-      return res.json({ token: result.token, staff: { id: staff.id, name: staff.name, role: staff.role } });
+      return res.json({ token: result.token, staff: { id: staff.id, name: staff.name, role: staff.role, extraPages: staff.extra_pages || [], blockedPages: staff.blocked_pages || [] } });
     }
   }
   res.status(401).json({ error: 'رمز غير صحيح' });
@@ -53,7 +55,7 @@ router.post('/login', asyncHandler(async (req, res) => {
 // POST /api/staff/refresh — تجديد رمز الدخول قبل ما يخلص (بدون قاعدة البيانات — توقيع جديد لنفس الجلسة)
 router.post('/refresh', requireStaffAuth, (req, res) => {
   const s = req.staff;
-  const token = sessions.signToken({ id: s.staffId, role: s.role, name: s.name }, s.sid, s.did);
+  const token = sessions.signToken({ id: s.staffId, role: s.role, name: s.name, extra_pages: s.xp, blocked_pages: s.bp }, s.sid, s.did);
   res.json({ token });
 });
 
@@ -75,28 +77,28 @@ router.post('/sessions/:staffId/end', requireStaffAuth, requireStaffRole('admin'
 
 // GET /api/staff — محمي (لوحة التحكم بس): قائمة الموظفين، بدون كشف الـ PIN المشفّر
 router.get('/', requireAnyAuth, requireManagementLevel, asyncHandler(async (req, res) => {
-  const { rows } = await pool.query('SELECT id, name, role, active, hourly_rate, created_at FROM staff_users ORDER BY created_at DESC');
+  const { rows } = await pool.query(`SELECT ${COLS} FROM staff_users ORDER BY created_at DESC`);
   res.json(rows);
 }));
 
 // POST /api/staff — محمي: إضافة موظف جديد بـ PIN
 router.post('/', requireAnyAuth, requireManagementLevel, asyncHandler(async (req, res) => {
-  const { name, role, pin, hourlyRate } = req.body || {};
+  const { name, role, pin, hourlyRate, extraPages, blockedPages } = req.body || {};
   const validRoles = ['admin', 'manager', 'cashier', 'kitchen', 'waiter'];
   if (!name || !validRoles.includes(role) || !pin || String(pin).length !== 4) {
     return res.status(400).json({ error: 'الاسم والدور والرمز (4 أرقام) مطلوبين' });
   }
   const pinHash = await bcrypt.hash(String(pin), 10);
   const result = await pool.query(
-    'INSERT INTO staff_users (name, role, pin_hash, hourly_rate) VALUES ($1,$2,$3,$4) RETURNING id, name, role, active, hourly_rate, created_at',
-    [name, role, pinHash, hourlyRate || null]
+    `INSERT INTO staff_users (name, role, pin_hash, hourly_rate, extra_pages, blocked_pages) VALUES ($1,$2,$3,$4,$5,$6) RETURNING ${COLS}`,
+    [name, role, pinHash, hourlyRate || null, cleanPages(extraPages), cleanPages(blockedPages)]
   );
   res.status(201).json(result.rows[0]);
 }));
 
 // PUT /api/staff/:id — محمي: تعديل اسم/دور/تفعيل، وتغيير PIN اختياري
 router.put('/:id', requireAnyAuth, requireManagementLevel, asyncHandler(async (req, res) => {
-  const { name, role, active, pin, hourlyRate } = req.body || {};
+  const { name, role, active, pin, hourlyRate, extraPages, blockedPages } = req.body || {};
 
   // مديرة شفت (manager) ما بتقدر تعدّل حساب مدير عام (admin) — حماية من تجاوز صلاحيات
   if (req.staff && req.staff.role === 'manager') {
@@ -113,14 +115,23 @@ router.put('/:id', requireAnyAuth, requireManagementLevel, asyncHandler(async (r
   if (active !== undefined) { params.push(active); sets.push(`active = $${params.length}`); }
   if (hourlyRate !== undefined) { params.push(hourlyRate || null); sets.push(`hourly_rate = $${params.length}`); }
   if (pin) { params.push(await bcrypt.hash(String(pin), 10)); sets.push(`pin_hash = $${params.length}`); }
+  if (extraPages !== undefined) { params.push(cleanPages(extraPages)); sets.push(`extra_pages = $${params.length}`); }
+  if (blockedPages !== undefined) { params.push(cleanPages(blockedPages)); sets.push(`blocked_pages = $${params.length}`); }
+  const before = (await pool.query('SELECT role, active, extra_pages, blocked_pages FROM staff_users WHERE id = $1', [req.params.id])).rows[0];
   if (!sets.length) return res.status(400).json({ error: 'ما في شي للتحديث' });
 
   params.push(req.params.id);
   const result = await pool.query(
-    `UPDATE staff_users SET ${sets.join(', ')} WHERE id = $${params.length} RETURNING id, name, role, active, hourly_rate, created_at`,
+    `UPDATE staff_users SET ${sets.join(', ')} WHERE id = $${params.length} RETURNING ${COLS}`,
     params
   );
   if (!result.rows.length) return res.status(404).json({ error: 'الموظف مش موجود' });
+  // تغيّر دوره أو شاشاته أو انوقف → بيطلع لشاشة الرمز، وبدخوله الجاي بتتطبّق الصلاحيات الجديدة
+  const after = result.rows[0];
+  const same = (a, b) => JSON.stringify([...(a || [])].sort()) === JSON.stringify([...(b || [])].sort());
+  if (before && (before.role !== after.role || !after.active || !same(before.extra_pages, after.extra_pages) || !same(before.blocked_pages, after.blocked_pages))) {
+    if (String(req.staff?.staffId) !== String(req.params.id)) sessions.endSession(req.params.id);
+  }
   res.json(result.rows[0]);
 }));
 

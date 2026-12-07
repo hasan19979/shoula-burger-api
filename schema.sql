@@ -293,6 +293,9 @@ CREATE INDEX IF NOT EXISTS idx_recipe_ingredients_product ON recipe_ingredients(
 CREATE INDEX IF NOT EXISTS idx_stock_movements_item ON stock_movements(inventory_item_id);
 
 ALTER TABLE staff_users ADD COLUMN IF NOT EXISTS hourly_rate NUMERIC(10,2);
+-- شاشات خاصة بموظف معيّن: زيادة على دوره أو ممنوعة عنه
+ALTER TABLE staff_users ADD COLUMN IF NOT EXISTS extra_pages TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE staff_users ADD COLUMN IF NOT EXISTS blocked_pages TEXT[] NOT NULL DEFAULT '{}';
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS loyalty_points INT NOT NULL DEFAULT 0;
 ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS supplier_id INT REFERENCES suppliers(id) ON DELETE SET NULL;
 ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS unit_cost NUMERIC(10,4);

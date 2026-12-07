@@ -34,7 +34,7 @@ function isActive(s) {
 
 function signToken(staff, sid, deviceId) {
   return jwt.sign(
-    { staffId: staff.id, role: staff.role, name: staff.name, sid, did: deviceId || null },
+    { staffId: staff.id, role: staff.role, name: staff.name, sid, did: deviceId || null, xp: staff.extra_pages || [], bp: staff.blocked_pages || [] },
     process.env.JWT_SECRET,
     { expiresIn: TOKEN_TTL }
   );

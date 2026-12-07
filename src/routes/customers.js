@@ -7,7 +7,7 @@ const requireStaffAuth = require('../middleware/staffAuth');
 const router = express.Router();
 
 function requireManagementLevel(req, res, next) {
-  if (req.staff && !['admin', 'manager'].includes(req.staff.role)) {
+  if (req.staff && !require('../pages').staffCan(req.staff, 'customers')) {
     return res.status(403).json({ error: 'ملفات العملاء محصورة بالمدير/المدير العام' });
   }
   next();

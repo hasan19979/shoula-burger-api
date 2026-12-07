@@ -6,7 +6,7 @@ const requireAnyAuth = require('../middleware/anyAuth');
 const router = express.Router();
 
 function requireManagementLevel(req, res, next) {
-  if (req.staff && !['admin', 'manager'].includes(req.staff.role)) {
+  if (req.staff && !require('../pages').staffCan(req.staff, 'suppliers')) {
     return res.status(403).json({ error: 'إدارة الموردين محصورة بالمدير/المدير العام' });
   }
   next();

@@ -46,7 +46,7 @@ router.delete('/:id', requireAnyAuth, asyncHandler(async (req, res) => {
 }));
 
 // POST /api/inventory/:id/adjust — محمي: شراء/هدر/تعديل يدوي (بيسجل حركة ويحدّث الكمية بمعاملة واحدة)
-router.post('/:id/adjust', requireStaffAuth, requireStaffRole('admin', 'manager'), asyncHandler(async (req, res) => {
+router.post('/:id/adjust', requireStaffAuth, (req, res, next) => (require('../pages').staffCan(req.staff, 'inventory') ? next() : res.status(403).json({ error: 'ما عندك صلاحية على المخزون' })), asyncHandler(async (req, res) => {
   const { delta, type, note, supplierId, unitCost } = req.body || {};
   if (!delta || !type) return res.status(400).json({ error: 'الكمية ونوع الحركة مطلوبين' });
 
