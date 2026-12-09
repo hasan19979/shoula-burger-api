@@ -48,14 +48,20 @@ async function nextOrderNo(client, createdAt) {
   return { orderNo: `${mmdd}-${String(last).padStart(3, '0')}`, orderDay: day, dailySeq: last };
 }
 
+// كل أصناف الطلب بإدخال واحد (مش رحلة لكل صنف)
 async function insertOrderItems(client, orderId, preparedItems) {
-  for (const item of preparedItems) {
-    await client.query(
-      `INSERT INTO order_items (order_id, product_id, product_name, quantity, unit_price, included_ingredients, line_total, item_meta)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-      [orderId, item.product_id, item.product_name, item.quantity, item.unit_price, item.included_ingredients, item.line_total, item.item_meta]
-    );
-  }
+  if (!preparedItems.length) return;
+  const params = [];
+  const values = preparedItems.map((item) => {
+    const base = params.length;
+    params.push(orderId, item.product_id, item.product_name, item.quantity, item.unit_price, item.included_ingredients, item.line_total, item.item_meta);
+    return `($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8})`;
+  });
+  await client.query(
+    `INSERT INTO order_items (order_id, product_id, product_name, quantity, unit_price, included_ingredients, line_total, item_meta)
+     VALUES ${values.join(',')}`,
+    params
+  );
 }
 
 async function posAllowsOutOfStock(client) {
@@ -68,49 +74,37 @@ async function posAllowsOutOfStock(client) {
 // allowPriceOverride: الكاشير بس (طلب من الكاشير أو تعديل طلب) — طلبات الموقع ما بتقدر تغيّر السعر أبداً
 async function priceOrderItems(client, items, { allowPriceOverride = false, allowOutOfStock = false } = {}) {
   await require('../restock').restockDue();
+  // كل قراءات الأسعار (أصناف، تعديلات، أنواع، إضافات) بنفس اللحظة على اتصالات منفصلة —
+  // قراءة بس، فما بتحتاج معاملة الطلب، وبتوفّر 3 رحلات متتالية لقاعدة البيانات
   const productIds = items.map(i => i.productId);
-  const { rows: dbProducts } = await client.query(
-    `SELECT p.id, p.name, p.price, p.in_stock, COALESCE(c.print_order, 999) AS category_print_order, c.name AS category_name
-     FROM products p
-     LEFT JOIN categories c ON c.id = p.category_id
-     WHERE p.id = ANY($1)`,
-    [productIds]
-  );
-  const productById = Object.fromEntries(dbProducts.map(p => [p.id, p]));
-
-  // نجيب أسعار كل خيارات التعديلات (Modifiers) المختارة بأي صنف بالطلب دفعة وحدة، من قاعدة البيانات
-  // مباشرة — نفس مبدأ عدم الثقة بأي سعر جاي من المتصفح، حتى لإضافات الـ Modifiers
   const allModifierOptionIds = [...new Set(items.flatMap(i => i.modifierOptionIds || []))];
-  let modifierOptionsById = {};
-  if (allModifierOptionIds.length) {
-    const { rows: modOptions } = await client.query(
-      'SELECT id, name, price FROM modifier_options WHERE id = ANY($1)',
-      [allModifierOptionIds]
-    );
-    modifierOptionsById = Object.fromEntries(modOptions.map(o => [o.id, o]));
-  }
-
-  // نفس المبدأ لخيارات النوع/الحجم (زي عادي/دبل/تربل) — السعر دايماً من قاعدة البيانات، مش من المتصفح
   const allVariantIds = [...new Set(items.map(i => i.variantId).filter(Boolean))];
-  let variantsById = {};
-  if (allVariantIds.length) {
-    const { rows: variantRows } = await client.query(
-      'SELECT id, product_id, name, price_delta FROM product_variants WHERE id = ANY($1)',
-      [allVariantIds]
-    );
-    variantsById = Object.fromEntries(variantRows.map(v => [v.id, v]));
-  }
-
-  // أسعار الإضافات الاختيارية (زي "جبنة إضافية +3") — كمان من قاعدة البيانات دايماً، مش من المتصفح
   const productIdsForAddons = [...new Set(items.map(i => Number(i.productId)).filter(Boolean))];
+  const none = Promise.resolve({ rows: [] });
+  const [{ rows: dbProducts }, { rows: modOptions }, { rows: variantRows }, { rows: addonRows }, allowOOS] = await Promise.all([
+    pool.query(
+      `SELECT p.id, p.name, p.price, p.in_stock, COALESCE(c.print_order, 999) AS category_print_order, c.name AS category_name
+       FROM products p
+       LEFT JOIN categories c ON c.id = p.category_id
+       WHERE p.id = ANY($1)`,
+      [productIds]
+    ),
+    // أسعار خيارات التعديلات (Modifiers) — من قاعدة البيانات دايماً، مش من المتصفح
+    allModifierOptionIds.length ? pool.query('SELECT id, name, price FROM modifier_options WHERE id = ANY($1)', [allModifierOptionIds]) : none,
+    // خيارات النوع/الحجم (عادي/دبل/تربل)
+    allVariantIds.length ? pool.query('SELECT id, product_id, name, price_delta FROM product_variants WHERE id = ANY($1)', [allVariantIds]) : none,
+    // الإضافات الاختيارية (زي "جبنة إضافية +3")
+    productIdsForAddons.length
+      ? pool.query('SELECT product_id, name, price FROM product_ingredients WHERE product_id = ANY($1) AND default_included = false', [productIdsForAddons])
+      : none,
+    allowOutOfStock, // ممكن تكون Promise (إعداد الكاشير) — بتنقرا بنفس الوقت
+  ]);
+  allowOutOfStock = !!allowOOS;
+  const productById = Object.fromEntries(dbProducts.map(p => [p.id, p]));
+  const modifierOptionsById = Object.fromEntries(modOptions.map(o => [o.id, o]));
+  const variantsById = Object.fromEntries(variantRows.map(v => [v.id, v]));
   const addonPriceByKey = {};
-  if (productIdsForAddons.length) {
-    const { rows: addonRows } = await client.query(
-      'SELECT product_id, name, price FROM product_ingredients WHERE product_id = ANY($1) AND default_included = false',
-      [productIdsForAddons]
-    );
-    for (const r of addonRows) addonPriceByKey[`${r.product_id}::${r.name}`] = Number(r.price);
-  }
+  for (const r of addonRows) addonPriceByKey[`${r.product_id}::${r.name}`] = Number(r.price);
 
   let subtotal = 0;
   const preparedItems = [];
@@ -174,6 +168,21 @@ async function priceOrderItems(client, items, { allowPriceOverride = false, allo
  * حماية: الوقت لازم يكون بآخر 7 أيام ومش بالمستقبل، والموظف لازم يكون موجود فعلاً بالنظام —
  * وإلا منتجاهلها ومنحفظ الطلب عادي (وقت الإرسال + الموظف الداخل).
  */
+/** رقم محجوز مسبقاً من جهاز الكاشير ({day, seq}) — بنقبله بس لو فعلاً انحجز (العدّاد وصله) ومن آخر يومين.
+ * لو انستعمل قبل (نادر)، الإدخال بيفشل بالتكرار وبناخد رقم جديد عادي. */
+async function useReservedNo(client, r) {
+  if (!r || typeof r !== 'object' || !/^\d{4}-\d{2}-\d{2}$/.test(String(r.day))) return null;
+  const seq = parseInt(r.seq, 10);
+  if (!Number.isInteger(seq) || seq < 1) return null;
+  const { rows } = await client.query(
+    `SELECT to_char(day, 'YYYY-MM-DD') AS day, to_char(day, 'MMDD') AS mmdd FROM order_counters
+      WHERE day = $1::date AND last >= $2 AND day >= (now() AT TIME ZONE $3)::date - 2`,
+    [r.day, seq, businessDay.TZ]
+  );
+  if (!rows.length) return null;
+  return { orderNo: `${rows[0].mmdd}-${String(seq).padStart(3, '0')}`, orderDay: rows[0].day, dailySeq: seq };
+}
+
 async function resolveOfflineMeta(offline, staff) {
   if (!offline || typeof offline !== 'object') return null;
   const out = {};
@@ -208,8 +217,11 @@ async function buildAndSaveOrder(client, opts) {
     createdAt, offlineRef, awaitingWa
   } = opts;
 
+  // الإعدادات بتنقرا بنفس وقت الأسعار (مش رحلة لحالها قبلها)
+  const settingsP = pool.query('SELECT min_order, loyalty_enabled, loyalty_earn_amount, loyalty_redeem_value, pos_allow_out_of_stock FROM settings WHERE id = 1');
+  settingsP.catch(() => {}); // لو التسعير فشل قبل ما ننتظرها — ما بدنا تحذير "rejection" معلّق
   // الكاشير بتقدر تبيع صنف "غير متوفر" لو الخيار مفعّل بالإعدادات — طلبات الموقع والواتساب لا
-  const allowOutOfStock = orderSource === 'pos' && (await posAllowsOutOfStock(client));
+  const allowOutOfStock = orderSource === 'pos' ? settingsP.then((r) => !!r.rows[0]?.pos_allow_out_of_stock) : false;
   const priced = await priceOrderItems(client, items, { allowPriceOverride: orderSource === 'pos', allowOutOfStock });
   if (priced.error) return priced;
   const { subtotal, preparedItems } = priced;
@@ -236,7 +248,7 @@ async function buildAndSaveOrder(client, opts) {
     await client.query('UPDATE coupons SET used_count = used_count + 1 WHERE id = $1', [coupon.id]);
   }
 
-  const { rows: settingsRows } = await client.query('SELECT min_order, loyalty_enabled, loyalty_earn_amount, loyalty_redeem_value FROM settings WHERE id = 1');
+  const { rows: settingsRows } = await settingsP;
   // المطعم ما بياخد رسوم توصيل إطلاقاً — المجموع الكلي = المجموع الفرعي (ناقص الخصم بس)، مهما كانت القيمة القديمة المخزنة بالإعدادات
   const deliveryFee = 0;
   const minOrder = Number(settingsRows[0]?.min_order || 0);
@@ -278,22 +290,32 @@ async function buildAndSaveOrder(client, opts) {
     await client.query('UPDATE customers SET loyalty_points = $1 WHERE id = $2', [newPointsBalance, customerId]);
   }
 
+  const paidNum = Number(opts.amountPaid);
+  const paidValue = Number.isFinite(paidNum) && paidNum > 0 ? paidNum : null;
+  const etaNum = Math.round(Number(opts.etaMinutes));
+  const etaValue = Number.isFinite(etaNum) && etaNum > 0 && etaNum <= 300 ? etaNum : null;
+
   let order;
   for (let attempt = 0; attempt < 5; attempt++) {
     // بنحط نقطة استرجاع قبل كل محاولة — لو المحاولة فشلت (رقم مكرر)، بنرجع لهون بس، مش نلغي كل المعاملة
     // (بدون هاد، أي فشل بالإدخال كان "يسمّم" المعاملة كاملة، فأي محاولة تانية بعدها كانت تفشل برسالة عامة غامضة)
     await client.query('SAVEPOINT order_insert_attempt');
     try {
-      const { orderNo, orderDay, dailySeq } = await nextOrderNo(client, createdAt);
+      const reserved = attempt === 0 ? await useReservedNo(client, opts.reservedNo) : null;
+      const { orderNo, orderDay, dailySeq } = reserved || (await nextOrderNo(client, createdAt));
+      // المدفوع والوقت المقدّر ونقاط الولاء بينحفظوا بنفس الإدخال — مش 3 تحديثات بعده
       const orderRes = await client.query(
         `INSERT INTO orders
-          (order_no, customer_id, customer_name, customer_phone, address, order_type, status, payment_method, notes, coupon_code, subtotal, discount, delivery_fee, total, table_number, cashier_name, order_source, kitchen_status, created_at, offline_ref, order_day, daily_seq, awaiting_wa)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,COALESCE($19::timestamptz, now()),$20,$21,$22,$23) RETURNING *`,
+          (order_no, customer_id, customer_name, customer_phone, address, order_type, status, payment_method, notes, coupon_code, subtotal, discount, delivery_fee, total, table_number, cashier_name, order_source, kitchen_status, created_at, offline_ref, order_day, daily_seq, awaiting_wa,
+           amount_paid, eta_minutes, eta_at, points_earned, points_redeemed, points_balance)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,COALESCE($19::timestamptz, now()),$20,$21,$22,$23,
+           $24, $25::int, CASE WHEN $25::int IS NULL THEN NULL ELSE COALESCE($19::timestamptz, now()) + make_interval(mins => $25::int) END, $26, $27, $28) RETURNING *`,
         [orderNo, customerId, customerName, customerPhone, address || '', orderType, status, paymentMethod, notes || '', appliedCouponCode, subtotal, discount, deliveryFee, total,
-         tableNumber || null, cashierName || null, orderSource || 'online', kitchenStatus || 'served', createdAt || null, offlineRef || null, orderDay, dailySeq, !!awaitingWa]
+         tableNumber || null, cashierName || null, orderSource || 'online', kitchenStatus || 'served', createdAt || null, offlineRef || null, orderDay, dailySeq, !!awaitingWa,
+         paidValue, etaValue, loyaltyActive ? pointsEarned : null, loyaltyActive ? redeemedPoints : null, loyaltyActive ? newPointsBalance : null]
       );
       order = orderRes.rows[0];
-      await client.query('RELEASE SAVEPOINT order_insert_attempt');
+      // (ما في داعي نحرّر نقطة الاسترجاع — بتنحرر لحالها مع COMMIT، وهيك منوفّر رحلة)
       break;
     } catch (err) {
       await client.query('ROLLBACK TO SAVEPOINT order_insert_attempt');
@@ -302,15 +324,6 @@ async function buildAndSaveOrder(client, opts) {
     }
   }
   if (!order) throw new Error('تعذّر إنشاء رقم طلب فريد');
-
-  // منخزّن النقاط على الطلب نفسه — حتى أي طباعة لاحقة (المطبخ، إعادة الطباعة) تعرضها صح
-  if (loyaltyActive) {
-    const pointsRes = await client.query(
-      'UPDATE orders SET points_earned = $1, points_redeemed = $2, points_balance = $3 WHERE id = $4 RETURNING points_earned, points_redeemed, points_balance',
-      [pointsEarned, redeemedPoints, newPointsBalance, order.id]
-    );
-    order = { ...order, ...pointsRes.rows[0] };
-  }
 
   await insertOrderItems(client, order.id, preparedItems);
 
@@ -376,8 +389,25 @@ router.post('/', asyncHandler(async (req, res) => {
 }));
 
 // POST /api/orders/pos — محمي، للكاشير (بيع مباشر بالمحل أو طاولة أو توصيل هاتفي). بيخصم المخزون تلقائياً حسب الوصفات
+/**
+ * POST /api/orders/reserve-number — حجز رقم الطلب الجاي مسبقاً (جهاز الكاشير بيحجز رقم وهو فاضي).
+ * هيك لما تكبسي "مدفوع" الفاتورة بتنطبع فوراً بالرقم الصحيح، والحفظ بقاعدة البيانات بيكمل بالخلفية.
+ * الرقم المحجوز صالح لآخر يوم العمل (expiresAt) — بعدها الجهاز بيحجز غيره.
+ */
+router.post('/reserve-number', requireStaffAuth, asyncHandler(async (req, res) => {
+  const n = await nextOrderNo(pool, null);
+  const cutoff = await businessDay.getCutoff();
+  const { rows } = await pool.query(
+    `SELECT ((($1::date + 1)::timestamp + make_interval(mins => $2)) AT TIME ZONE $3) AS ends`,
+    [n.orderDay, cutoff, businessDay.TZ]
+  );
+  // منخلّي دقيقتين أمان قبل نهاية اليوم — حتى ما ينطبع رقم امبارح على طلب انحفظ بعد التبديل
+  const expiresAt = new Date(new Date(rows[0].ends).getTime() - 2 * 60 * 1000).toISOString();
+  res.json({ orderNo: n.orderNo, day: n.orderDay, seq: n.dailySeq, expiresAt });
+}));
+
 router.post('/pos', requireStaffAuth, asyncHandler(async (req, res) => {
-  const { items, customerName, customerPhone, address, notes, couponCode, paymentMethod, tableNumber, orderType, kitchenStatus, redeemPoints, amountPaid, offline, etaMinutes, driverId } = req.body || {};
+  const { items, customerName, customerPhone, address, notes, couponCode, paymentMethod, tableNumber, orderType, kitchenStatus, redeemPoints, amountPaid, offline, etaMinutes, driverId, reservedNo, printed } = req.body || {};
 
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'السلة فاضية' });
@@ -390,6 +420,7 @@ router.post('/pos', requireStaffAuth, asyncHandler(async (req, res) => {
   if (resolvedOrderType === 'delivery' && !address) {
     return res.status(400).json({ error: 'عنوان التوصيل مطلوب' });
   }
+  const t0 = Date.now();
 
   // طلب انعمل بدون نت وانبعت هلق: منحفظه بوقت البيعة الحقيقي وباسم الموظف يلي عمله (مش يلي داخل وقت الإرسال)
   const off = await resolveOfflineMeta(offline, req.staff);
@@ -419,31 +450,24 @@ router.post('/pos', requireStaffAuth, asyncHandler(async (req, res) => {
       tableNumber: tableNumber || null,
       cashierName: off?.cashierName || req.staff?.name || null,
       orderSource: 'pos',
-      kitchenStatus: kitchenStatus || 'served'
+      kitchenStatus: kitchenStatus || 'served',
+      // المبلغ المدفوع فعلياً (حتى إعادة الطباعة تطلع زي الأصلية) والوقت المقدّر — بينحفظوا مع الطلب نفسه
+      amountPaid,
+      etaMinutes,
+      reservedNo,
     });
     if (result.error) { await client.query('ROLLBACK'); return res.status(result.error.status).json({ error: result.error.message }); }
-
-    // المبلغ المدفوع فعلياً — بينحفظ حتى إعادة الطباعة تطلع زي الفاتورة الأصلية بالضبط (المدفوع والباقي)
-    const paid = Number(amountPaid);
-    if (Number.isFinite(paid) && paid > 0) {
-      await client.query('UPDATE orders SET amount_paid = $1 WHERE id = $2', [paid, result.order.id]);
-      result.order.amount_paid = paid.toFixed(2);
-    }
-
-    // الوقت المقدّر لتجهيز الطلب (من شاشة الدفع) — بيطلع بالفاتورة وإعادة الطباعة
-    const eta = Math.round(Number(etaMinutes));
-    if (Number.isFinite(eta) && eta > 0 && eta <= 300) {
-      const r = await client.query('UPDATE orders SET eta_minutes = $1, eta_at = created_at + make_interval(mins => $1) WHERE id = $2 RETURNING eta_at', [eta, result.order.id]);
-      result.order.eta_minutes = eta;
-      result.order.eta_at = r.rows[0]?.eta_at || null;
-    }
 
     await deductForOrderItems(client, items);
 
     await client.query('COMMIT');
+    console.log(`[pos-order] ${result.order.order_no}: ${items.length} صنف — ${Date.now() - t0}ms من الوصول لأمر الطباعة`);
     if (result.order.kitchen_status === 'new' && !off) broadcast('new-order', result.order); // بث لحظي بس لو الطلب فعلاً داخل قائمة المطبخ
     // طلب بدون نت انطبع وقت البيعة (أو انطبع يدوي) — ما منعيد طباعته على جهاز الطباعة لما يوصل متأخر
-    if (!off) broadcast('print-order', result.order); // بث لكل الأجهزة — بس الجهاز المحدد "جهاز الطباعة" رح يطبعه فعلياً
+    // printed = الفاتورة انطبعت فوراً من جهاز الكاشير (طباعة فورية برقم محجوز) — ما منعيدها.
+    // بس لو الرقم المحجوز ما زبط وأخد الطلب رقم تاني، منطبعه من جديد بالرقم الصحيح
+    const printedOk = printed === true && reservedNo && result.order.daily_seq === Number(reservedNo.seq);
+    if (!off && !printedOk) broadcast('print-order', result.order); // بث لكل الأجهزة — بس الجهاز المحدد "جهاز الطباعة" رح يطبعه فعلياً
     else broadcast('orders-changed', { id: result.order.id });
     // طلب توصيل → رسالة للديلفري يلي اختارته الكاشير (بالخلفية)
     delivery.notifyNew(result.order.id, { driverId: typeof driverId === 'string' ? driverId : undefined });

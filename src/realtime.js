@@ -22,6 +22,24 @@ function initRealtime(httpServer) {
       if (msg && typeof msg.token === 'string') sessions.bindSocket(socket, msg.token, msg.deviceName);
     });
     socket.on('staff-session-end', () => sessions.unbindSocket(socket));
+
+    // جهاز الطباعة بيعرّف عن حاله — حتى توصله الفواتير "المستعجلة" مباشرة من جهاز الكاشير
+    socket.on('printer-station', (on) => (on ? socket.join('printers') : socket.leave('printers')));
+
+    // طباعة فورية: جهاز الكاشير بيبعت الفاتورة جاهزة (برقم محجوز مسبقاً) لجهاز الطباعة فوراً —
+    // بدون ما يستنى السيرفر يسجّل الطلب بقاعدة البيانات. الحفظ بيكمل بالخلفية.
+    socket.on('print-relay', (order, ack) => {
+      const reply = typeof ack === 'function' ? ack : () => {};
+      if (!socket.data.staffId) return reply({ ok: false, reason: 'no-session' }); // بس موظف داخل
+      if (!order || typeof order !== 'object' || typeof order.order_no !== 'string' || !Array.isArray(order.items)) {
+        return reply({ ok: false, reason: 'bad' });
+      }
+      const room = io.sockets.adapter.rooms.get('printers');
+      const printers = room ? [...room].filter((id) => id !== socket.id).length : 0;
+      if (!printers) return reply({ ok: false, reason: 'no-printer' });
+      socket.to('printers').emit('print-order', { ...order, relay: true });
+      reply({ ok: true, printers });
+    });
     socket.on('disconnect', () => {
       sessions.unbindSocket(socket);
       console.log(`🔌 انقطع اتصال (${socket.id})`);

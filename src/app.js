@@ -68,6 +68,8 @@ const generalLimiter = rateLimit({
 app.use('/api/', generalLimiter);
 
 app.get('/health', (req, res) => res.json({ status: 'ok', time: new Date().toISOString() }));
+// نبضة من الكاشير كل كم دقيقة وهو مفتوح — بتخلّي السيرفر صاحي (ما بينام وأول طلب بعد هدوء ما بيتأخر)
+app.get('/api/ping', (req, res) => res.json({ ok: true }));
 
 app.use('/api/auth', authRoutes);
 app.use('/api/settings', settingsRoutes);

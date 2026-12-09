@@ -72,49 +72,38 @@ router.post('/:id/adjust', requireStaffAuth, (req, res, next) => (require('../pa
   }
 }));
 
+/**
+ * حركة مخزون لكل مكوّنات أصناف الطلب — **استعلام واحد** بدل رحلة لكل صنف ولكل مكوّن
+ * (كان طلب من 4 أصناف × 5 مكوّنات = ~45 رحلة لقاعدة البيانات قبل ما تطلع الفاتورة للطباعة).
+ * sign = -1 خصم بيع، +1 إرجاع للمخزون. نفس النتيجة بالضبط: نفس الكميات ونفس سجل الحركات.
+ */
+async function moveStockForItems(client, orderItems, sign, type, note) {
+  const rows = (orderItems || [])
+    .map((i) => ({ pid: parseInt(i.productId, 10), qty: Number(i.quantity) }))
+    .filter((r) => Number.isInteger(r.pid) && Number.isFinite(r.qty) && r.qty > 0);
+  if (!rows.length) return;
+  await client.query(
+    `WITH req AS (SELECT * FROM unnest($1::int[], $2::numeric[]) AS t(product_id, qty)),
+          d AS (SELECT r.inventory_item_id AS id, SUM(r.quantity * req.qty) AS qty
+                  FROM recipe_ingredients r JOIN req ON req.product_id = r.product_id
+                 GROUP BY r.inventory_item_id),
+          u AS (UPDATE inventory_items i
+                   SET quantity = ${sign < 0 ? 'GREATEST(0, i.quantity - d.qty)' : 'i.quantity + d.qty'}
+                  FROM d WHERE i.id = d.id RETURNING i.id)
+     INSERT INTO stock_movements (inventory_item_id, type, quantity, note)
+     SELECT d.id, $3, ${sign < 0 ? '-d.qty' : 'd.qty'}, $4 FROM d JOIN u ON u.id = d.id`,
+    [rows.map((r) => r.pid), rows.map((r) => r.qty), type, note]
+  );
+}
+
 // بتستخدم داخلياً من مسار الطلبات (orders.js) بعد كل عملية بيع POS، مو Endpoint مباشر
-async function deductForOrderItems(client, orderItems) {
-  const deductions = new Map();
-  for (const item of orderItems) {
-    const { rows: recipe } = await client.query(
-      'SELECT inventory_item_id, quantity FROM recipe_ingredients WHERE product_id = $1',
-      [item.productId]
-    );
-    for (const ing of recipe) {
-      const key = ing.inventory_item_id;
-      deductions.set(key, (deductions.get(key) || 0) + Number(ing.quantity) * item.quantity);
-    }
-  }
-  for (const [itemId, qty] of deductions) {
-    await client.query('UPDATE inventory_items SET quantity = GREATEST(0, quantity - $1) WHERE id = $2', [qty, itemId]);
-    await client.query(
-      'INSERT INTO stock_movements (inventory_item_id, type, quantity, note) VALUES ($1,$2,$3,$4)',
-      [itemId, 'sale-deduction', -qty, 'خصم تلقائي من عملية بيع']
-    );
-  }
+function deductForOrderItems(client, orderItems) {
+  return moveStockForItems(client, orderItems, -1, 'sale-deduction', 'خصم تلقائي من عملية بيع');
 }
 
 // عكس الخصم — بيرجّع المواد الخام للمخزون (لما ينعدّل طلب ويتغيّر محتواه)
-async function restockForOrderItems(client, orderItems, note) {
-  const additions = new Map();
-  for (const item of orderItems) {
-    if (!item.productId) continue;
-    const { rows: recipe } = await client.query(
-      'SELECT inventory_item_id, quantity FROM recipe_ingredients WHERE product_id = $1',
-      [item.productId]
-    );
-    for (const ing of recipe) {
-      const key = ing.inventory_item_id;
-      additions.set(key, (additions.get(key) || 0) + Number(ing.quantity) * item.quantity);
-    }
-  }
-  for (const [itemId, qty] of additions) {
-    await client.query('UPDATE inventory_items SET quantity = quantity + $1 WHERE id = $2', [qty, itemId]);
-    await client.query(
-      'INSERT INTO stock_movements (inventory_item_id, type, quantity, note) VALUES ($1,$2,$3,$4)',
-      [itemId, 'adjustment', qty, note || 'إرجاع للمخزون بسبب تعديل طلب']
-    );
-  }
+function restockForOrderItems(client, orderItems, note) {
+  return moveStockForItems(client, orderItems, +1, 'adjustment', note || 'إرجاع للمخزون بسبب تعديل طلب');
 }
 
 module.exports = router;
