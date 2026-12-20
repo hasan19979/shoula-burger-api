@@ -25,6 +25,8 @@ const cashAuditRoutes = require('./routes/cashAudit');
 const app = express();
 
 app.use(helmet());
+// عدّاد النقل الطالع من السيرفر (لتنبيهات الاستهلاك لصاحب النظام)
+app.use(require('./usageAlerts').countBytes);
 
 // نسخة الكاشير لبرنامج الويندوز — البرنامج بيفحص manifest.json كل ما يفتح وبيحمّل الجديد لحاله،
 // هيك تحديث السيرفر بيحدّث الويندوز معه (بتنبنى بـ npm run build:desktop-ui بمشروع الكاشير)
@@ -37,7 +39,18 @@ const desktopStatic = (dir) =>
 app.use('/desktop-ui', desktopStatic('desktop-ui'));
 // "المحرّك" تبع برنامج الويندوز (طباعة، ملفات...) — موقّع بمفتاح صاحبة البرنامج، والبرنامج ما بيقبله بدون توقيع صحيح
 app.use('/desktop-shell', desktopStatic('desktop-shell'));
-app.use(express.json({ limit: '6mb' })); // مرفوع من 1mb لاستيعاب صور المنتجات (base64) بعد ضغطها بالمتصفح
+app.use(express.json({ limit: '6mb' }));
+// أي طلب بيرجع خطأ (4xx) — منسجّل سببه بالـ Logs، حتى لما الكاشير يشتكي "طلعت رسالة خطأ" نعرف شو صار بالضبط
+app.use((req, res, next) => {
+  const json = res.json.bind(res);
+  res.json = (body) => {
+    if (res.statusCode >= 400 && res.statusCode < 500 && res.statusCode !== 401 && body && body.error) {
+      console.log(`⚠️ ${res.statusCode} ${req.method} ${req.originalUrl.split('?')[0]} — ${body.error}${req.staff?.name ? ` (${req.staff.name})` : ''}`);
+    }
+    return json(body);
+  };
+  next();
+}); // مرفوع من 1mb لاستيعاب صور المنتجات (base64) بعد ضغطها بالمتصفح
 
 // CORS: بس النطاقات المسموحة (موقع الطلب ولوحة التحكم) تقدر تتواصل مع الـ API
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
@@ -70,6 +83,16 @@ app.use('/api/', generalLimiter);
 app.get('/health', (req, res) => res.json({ status: 'ok', time: new Date().toISOString() }));
 // نبضة من الكاشير كل كم دقيقة وهو مفتوح — بتخلّي السيرفر صاحي (ما بينام وأول طلب بعد هدوء ما بيتأخر)
 app.get('/api/ping', (req, res) => res.json({ ok: true }));
+// فحص قاعدة البيانات (بيستعمله الكاشير يعرف إذا السيرفر "واقف" — مثلاً Neon خلص الحد): 503 لو القاعدة مش شغّالة
+app.get('/api/health/db', async (req, res) => {
+  const timer = new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000));
+  try {
+    await Promise.race([require('./db/pool').query('SELECT 1'), timer]);
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(503).json({ ok: false, error: 'قاعدة البيانات مش متاحة' });
+  }
+});
 
 app.use('/api/auth', authRoutes);
 app.use('/api/settings', settingsRoutes);

@@ -71,6 +71,17 @@ async function handleIncoming(payload) {
   for (const d of list) {
     const m = parseMessage(d);
     if (!m || m.isGroup || !m.jid || /@broadcast$/.test(m.jid)) continue;
+    // صاحب النظام كتب "استهلاك" من رقمه الشخصي → تقرير الاستهلاك (ما بتروح للمساعد ولا لصندوق المحادثات)
+    if (event === 'messages.upsert') {
+      try {
+        if (await require('./usageAlerts').onOwnerMessage(m)) {
+          results.push({ ownerUsage: true });
+          continue;
+        }
+      } catch (err) {
+        console.error('[usage] owner report failed:', err.message);
+      }
+    }
     // محادثة ديلفري: الرد (استلام / مشغول) بيتنفّذ، وكل المحادثة بتبين بصندوق المحادثات،
     // والمساعد بيفهم باقي كلامه بسياق طلباته (مش كزبون)
     try {

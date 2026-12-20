@@ -31,6 +31,7 @@ autoMigrate()
   .finally(() => {
     require('./waConfirm').startExpiryJob(); // طلبات الموقع يلي ما وصلت رسالتها بتنلغى بعد ساعة
     require('./ai/store').startCleanupJob(); // رسائل الصندوق القديمة بتنمسح (حسب الإعدادات)
+    require('./usageAlerts').start(); // تنبيهات واتساب لصاحب النظام قبل ما يخلص الحد المجاني (Render / Neon)
     require('./ai/dailyReport').startScheduler(); // التقرير اليومي على الواتساب بعد السكّرة
     server.listen(PORT, () => {
       console.log(`🚀 السيرفر شغال على البورت ${PORT} (مع اتصال لحظي Socket.IO)`);

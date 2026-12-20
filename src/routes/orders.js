@@ -64,15 +64,13 @@ async function insertOrderItems(client, orderId, preparedItems) {
   );
 }
 
-async function posAllowsOutOfStock(client) {
-  const { rows } = await client.query('SELECT pos_allow_out_of_stock FROM settings WHERE id = 1');
-  return !!rows[0]?.pos_allow_out_of_stock;
-}
-
 // تسعير أصناف الطلب من قاعدة البيانات — مشترك بين إنشاء طلب جديد وتعديل طلب موجود،
 // حتى يستحيل يتسعّر الطلب المعدّل بطريقة مختلفة عن الجديد
 // allowPriceOverride: الكاشير بس (طلب من الكاشير أو تعديل طلب) — طلبات الموقع ما بتقدر تغيّر السعر أبداً
-async function priceOrderItems(client, items, { allowPriceOverride = false, allowOutOfStock = false } = {}) {
+// keepIds: أصناف كانت بالطلب الأصلي (تعديل طلب) — مقبولة حتى لو خلصت بعدين، لأنها انباعت أصلاً
+// lenient = طلب من الموظفين (الكاشير/تعديل طلب): ما بيوقف أبداً — الصنف الخالص بينباع، والصنف المحذوف بينحفظ
+// باسمه وسعره من الجهاز، والسعر الغلط بيرجع لسعر القائمة. (طلبات الموقع والمساعد بيضل عليها التحقق الكامل)
+async function priceOrderItems(client, items, { allowPriceOverride = false, allowOutOfStock = false, keepIds = null, lenient = false } = {}) {
   await require('../restock').restockDue();
   // كل قراءات الأسعار (أصناف، تعديلات، أنواع، إضافات) بنفس اللحظة على اتصالات منفصلة —
   // قراءة بس، فما بتحتاج معاملة الطلب، وبتوفّر 3 رحلات متتالية لقاعدة البيانات
@@ -110,8 +108,27 @@ async function priceOrderItems(client, items, { allowPriceOverride = false, allo
   const preparedItems = [];
   for (const item of items) {
     const product = productById[item.productId];
+    if (!product && lenient) {
+      // الصنف انحذف (مثلاً من جهاز تاني والطلب انعمل بدون نت) — بنحفظ السطر باسمه وسعره من الجهاز
+      const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
+      const p = Number(item.unitPrice);
+      const unitPrice = Number.isFinite(p) && p >= 0 && p <= 100000 ? Math.round(p * 100) / 100 : 0;
+      subtotal += unitPrice * qty;
+      preparedItems.push({
+        product_id: null,
+        product_name: String(item.productName || 'صنف محذوف').slice(0, 200),
+        quantity: qty,
+        unit_price: unitPrice,
+        included_ingredients: JSON.stringify(item.includedIngredients || []),
+        line_total: unitPrice * qty,
+        print_order: 999,
+        category_name: null,
+        item_meta: JSON.stringify({ note: typeof item.itemNote === 'string' ? item.itemNote : '', missingProductId: item.productId }),
+      });
+      continue;
+    }
     if (!product) return { error: { status: 400, message: `صنف غير موجود (id: ${item.productId})` } };
-    if (!product.in_stock && !allowOutOfStock) return { error: { status: 409, message: `الصنف "${product.name}" نفذت كميته حالياً` } };
+    if (!product.in_stock && !allowOutOfStock && !lenient && !(keepIds && keepIds.has(String(product.id)))) return { error: { status: 409, message: `الصنف "${product.name}" نفذت كميته حالياً` } };
     const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
 
     const selectedOptions = (item.modifierOptionIds || []).map(id => modifierOptionsById[id]).filter(Boolean);
@@ -124,10 +141,11 @@ async function priceOrderItems(client, items, { allowPriceOverride = false, allo
     const catalogUnitPrice = Number(product.price) + modifiersUnitPrice + variantUnitPrice + addonsUnitPrice;
     // سعر معدّل لحظياً من الكاشير لهاد السطر بس — بنحفظ السعر الأصلي جنبه حتى يضل واضح بالسجل
     const overrideRaw = item.unitPriceOverride;
-    const hasOverride = allowPriceOverride && overrideRaw !== undefined && overrideRaw !== null && overrideRaw !== '';
+    let hasOverride = allowPriceOverride && overrideRaw !== undefined && overrideRaw !== null && overrideRaw !== '';
     if (hasOverride) {
       const v = Number(overrideRaw);
-      if (!Number.isFinite(v) || v < 0 || v > 100000) {
+      if ((!Number.isFinite(v) || v < 0 || v > 100000) && lenient) hasOverride = false; // سعر غلط → سعر القائمة بدل الرفض
+      else if (!Number.isFinite(v) || v < 0 || v > 100000) {
         return { error: { status: 400, message: `سعر غير صالح للصنف "${product.name}"` } };
       }
     }
@@ -176,7 +194,24 @@ async function useReservedNo(client, r) {
   if (!Number.isInteger(seq) || seq < 1) return null;
   const { rows } = await client.query(
     `SELECT to_char(day, 'YYYY-MM-DD') AS day, to_char(day, 'MMDD') AS mmdd FROM order_counters
-      WHERE day = $1::date AND last >= $2 AND day >= (now() AT TIME ZONE $3)::date - 2`,
+      WHERE day = $1::date AND last >= $2 AND day >= (now() AT TIME ZONE $3)::date - 62`,
+    [r.day, seq, businessDay.TZ]
+  );
+  if (!rows.length) return null;
+  return { orderNo: `${rows[0].mmdd}-${String(seq).padStart(3, '0')}`, orderDay: rows[0].day, dailySeq: seq };
+}
+
+/** رقم أعطاه الجهاز لحاله وقت ما كان السيرفر واقف ({day, seq}) — انطبع على الفاتورة، فمنعتمده لو مش مستعمل،
+ * ومنرفع عدّاد اليوم حتى ما ياخده طلب تاني. لو صار مستعمل (جهاز تاني أخده)، الإدخال بيفشل ومنعطي رقم جديد. */
+async function useOfflineNo(client, r) {
+  if (!r || typeof r !== 'object' || !/^\d{4}-\d{2}-\d{2}$/.test(String(r.day))) return null;
+  const seq = parseInt(r.seq, 10);
+  if (!Number.isInteger(seq) || seq < 1 || seq > 9999) return null;
+  const { rows } = await client.query(
+    `WITH ok AS (SELECT $1::date AS day WHERE $1::date BETWEEN (now() AT TIME ZONE $3)::date - 62 AND (now() AT TIME ZONE $3)::date + 1),
+          up AS (INSERT INTO order_counters (day, last) SELECT day, $2 FROM ok
+                 ON CONFLICT (day) DO UPDATE SET last = GREATEST(order_counters.last, EXCLUDED.last) RETURNING day)
+     SELECT to_char(day, 'YYYY-MM-DD') AS day, to_char(day, 'MMDD') AS mmdd FROM up`,
     [r.day, seq, businessDay.TZ]
   );
   if (!rows.length) return null;
@@ -193,7 +228,8 @@ async function resolveOfflineMeta(offline, staff) {
   }
   const t = Date.parse(offline.createdAt);
   const now = Date.now();
-  if (Number.isFinite(t) && t <= now + 2 * 60 * 1000 && t >= now - 7 * 24 * 60 * 60 * 1000) {
+  // لحد شهرين لورا — حتى لو السيرفر وقف لآخر الشهر (حد Render/Neon)، كل طلب بينحفظ بتاريخه الحقيقي
+  if (Number.isFinite(t) && t <= now + 2 * 60 * 1000 && t >= now - 62 * 24 * 60 * 60 * 1000) {
     out.createdAt = new Date(t).toISOString();
   }
   const id = Number(offline.cashierId);
@@ -221,8 +257,9 @@ async function buildAndSaveOrder(client, opts) {
   const settingsP = pool.query('SELECT min_order, loyalty_enabled, loyalty_earn_amount, loyalty_redeem_value, pos_allow_out_of_stock FROM settings WHERE id = 1');
   settingsP.catch(() => {}); // لو التسعير فشل قبل ما ننتظرها — ما بدنا تحذير "rejection" معلّق
   // الكاشير بتقدر تبيع صنف "غير متوفر" لو الخيار مفعّل بالإعدادات — طلبات الموقع والواتساب لا
-  const allowOutOfStock = orderSource === 'pos' ? settingsP.then((r) => !!r.rows[0]?.pos_allow_out_of_stock) : false;
-  const priced = await priceOrderItems(client, items, { allowPriceOverride: orderSource === 'pos', allowOutOfStock });
+  // طلب الكاشير ما بيوقف أبداً (حتى لو الصنف خلص — المخزون بينزل بالسالب). الموقع والمساعد: تحقق كامل
+  const staffOrder = orderSource === 'pos';
+  const priced = await priceOrderItems(client, items, { allowPriceOverride: staffOrder, allowOutOfStock: staffOrder, lenient: staffOrder });
   if (priced.error) return priced;
   const { subtotal, preparedItems } = priced;
 
@@ -236,16 +273,20 @@ async function buildAndSaveOrder(client, opts) {
       [couponCode.trim().toUpperCase()]
     );
     const coupon = couponRows[0];
-    if (!coupon) return { error: { status: 400, message: 'كود الخصم غير صالح أو منتهي' } };
-    if (subtotal < Number(coupon.min_order)) {
+    const usable = coupon && subtotal >= Number(coupon.min_order);
+    if (!usable && !staffOrder) {
+      if (!coupon) return { error: { status: 400, message: 'كود الخصم غير صالح أو منتهي' } };
       return { error: { status: 400, message: `هاد الكود يحتاج طلب بقيمة ${coupon.min_order} على الأقل` } };
     }
-    discount = coupon.discount_type === 'percent'
-      ? subtotal * (Number(coupon.discount_value) / 100)
-      : Number(coupon.discount_value);
-    discount = Math.min(discount, subtotal);
-    appliedCouponCode = coupon.code;
-    await client.query('UPDATE coupons SET used_count = used_count + 1 WHERE id = $1', [coupon.id]);
+    // الكاشير: كود غلط/ما بينطبق ما بيوقف الطلب — بس ما بينحسب خصم
+    if (usable) {
+      discount = coupon.discount_type === 'percent'
+        ? subtotal * (Number(coupon.discount_value) / 100)
+        : Number(coupon.discount_value);
+      discount = Math.min(discount, subtotal);
+      appliedCouponCode = coupon.code;
+      await client.query('UPDATE coupons SET used_count = used_count + 1 WHERE id = $1', [coupon.id]);
+    }
   }
 
   const { rows: settingsRows } = await settingsP;
@@ -301,7 +342,7 @@ async function buildAndSaveOrder(client, opts) {
     // (بدون هاد، أي فشل بالإدخال كان "يسمّم" المعاملة كاملة، فأي محاولة تانية بعدها كانت تفشل برسالة عامة غامضة)
     await client.query('SAVEPOINT order_insert_attempt');
     try {
-      const reserved = attempt === 0 ? await useReservedNo(client, opts.reservedNo) : null;
+      const reserved = attempt === 0 ? (await useReservedNo(client, opts.reservedNo)) || (await useOfflineNo(client, opts.offlineNo)) : null;
       const { orderNo, orderDay, dailySeq } = reserved || (await nextOrderNo(client, createdAt));
       // المدفوع والوقت المقدّر ونقاط الولاء بينحفظوا بنفس الإدخال — مش 3 تحديثات بعده
       const orderRes = await client.query(
@@ -407,26 +448,24 @@ router.post('/reserve-number', requireStaffAuth, asyncHandler(async (req, res) =
 }));
 
 router.post('/pos', requireStaffAuth, asyncHandler(async (req, res) => {
-  const { items, customerName, customerPhone, address, notes, couponCode, paymentMethod, tableNumber, orderType, kitchenStatus, redeemPoints, amountPaid, offline, etaMinutes, driverId, reservedNo, printed } = req.body || {};
+  const { items, customerName, customerPhone, address, notes, couponCode, paymentMethod, tableNumber, orderType, kitchenStatus, redeemPoints, amountPaid, offline, etaMinutes, driverId, reservedNo, offlineNo, printed, clientRef } = req.body || {};
 
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'السلة فاضية' });
   }
+  // طلب الكاشير ما بيوقف على تفاصيل: طريقة دفع مش معروفة = كاش، والتوصيل بدون عنوان بينحفظ (الشاشة بتنبّه)
   const validMethods = ['cash', 'card', 'wallet', 'bank-transfer', 'other', 'pay-later'];
-  if (paymentMethod && !validMethods.includes(paymentMethod)) {
-    return res.status(400).json({ error: 'طريقة دفع غير معروفة' });
-  }
+  const payMethod = validMethods.includes(paymentMethod) ? paymentMethod : 'cash';
   const resolvedOrderType = orderType || (tableNumber ? 'dine-in' : 'pos');
-  if (resolvedOrderType === 'delivery' && !address) {
-    return res.status(400).json({ error: 'عنوان التوصيل مطلوب' });
-  }
   const t0 = Date.now();
 
   // طلب انعمل بدون نت وانبعت هلق: منحفظه بوقت البيعة الحقيقي وباسم الموظف يلي عمله (مش يلي داخل وقت الإرسال)
   const off = await resolveOfflineMeta(offline, req.staff);
-  if (off?.ref) {
-    // انبعت قبل (مثلاً الرد ضاع بالطريق والجهاز رجع بعته) — منرجّع نفس الطلب وما منكرره
-    const dup = await pool.query('SELECT * FROM orders WHERE offline_ref = $1', [off.ref]);
+  // معرّف ثابت من الجهاز لكل طلب (مع أو بدون نت) — لو نفس الطلب وصل مرتين (الرد ضاع والجهاز رجع بعته،
+  // أو انحفظ على الجهاز بعد ما كان وصل فعلاً) بنرجّع نفس الطلب وما بنكرره
+  const refKey = typeof clientRef === 'string' && /^[\w-]{3,60}$/.test(clientRef) ? `c:${req.staff?.did || 'x'}:${clientRef}` : off?.ref || null;
+  if (refKey) {
+    const dup = await pool.query('SELECT * FROM orders WHERE offline_ref = $1', [refKey]);
     if (dup.rows.length) return res.status(200).json(dup.rows[0]);
   }
 
@@ -435,7 +474,7 @@ router.post('/pos', requireStaffAuth, asyncHandler(async (req, res) => {
     await client.query('BEGIN');
     const result = await buildAndSaveOrder(client, {
       createdAt: off?.createdAt || null,
-      offlineRef: off?.ref || null,
+      offlineRef: refKey,
       items,
       customerName: customerName || 'زبون الكاشير',
       customerPhone: customerPhone || '-',
@@ -445,7 +484,7 @@ router.post('/pos', requireStaffAuth, asyncHandler(async (req, res) => {
       redeemPoints,
       orderType: resolvedOrderType,
       status: 'delivered',
-      paymentMethod: paymentMethod || 'cash',
+      paymentMethod: payMethod,
       chargeDeliveryFee: resolvedOrderType === 'delivery',
       tableNumber: tableNumber || null,
       cashierName: off?.cashierName || req.staff?.name || null,
@@ -455,25 +494,36 @@ router.post('/pos', requireStaffAuth, asyncHandler(async (req, res) => {
       amountPaid,
       etaMinutes,
       reservedNo,
+      offlineNo,
     });
     if (result.error) { await client.query('ROLLBACK'); return res.status(result.error.status).json({ error: result.error.message }); }
 
     await deductForOrderItems(client, items);
 
     await client.query('COMMIT');
+    // بعد الحفظ: أي خطأ هون (بث/ديلفري) ما لازم يرجّع "فشل" للجهاز — الطلب انحفظ فعلاً
+    try {
     console.log(`[pos-order] ${result.order.order_no}: ${items.length} صنف — ${Date.now() - t0}ms من الوصول لأمر الطباعة`);
     if (result.order.kitchen_status === 'new' && !off) broadcast('new-order', result.order); // بث لحظي بس لو الطلب فعلاً داخل قائمة المطبخ
     // طلب بدون نت انطبع وقت البيعة (أو انطبع يدوي) — ما منعيد طباعته على جهاز الطباعة لما يوصل متأخر
     // printed = الفاتورة انطبعت فوراً من جهاز الكاشير (طباعة فورية برقم محجوز) — ما منعيدها.
     // بس لو الرقم المحجوز ما زبط وأخد الطلب رقم تاني، منطبعه من جديد بالرقم الصحيح
-    const printedOk = printed === true && reservedNo && result.order.daily_seq === Number(reservedNo.seq);
-    if (!off && !printedOk) broadcast('print-order', result.order); // بث لكل الأجهزة — بس الجهاز المحدد "جهاز الطباعة" رح يطبعه فعلياً
+    const wanted = reservedNo || offlineNo;
+    // انطبعت أصلاً على جهاز الطباعة (فوراً أو وقت ما كان بدون نت) وبنفس الرقم؟ ما منعيدها
+    const alreadyPrinted = printed === true && (!wanted || result.order.daily_seq === Number(wanted.seq));
+    // طلب بدون نت ما انطبع (انعمل على جهاز مش جهاز الطباعة): منطبعه هلق — بس لو لسا جديد (آخر نص ساعة)،
+    // مش طلبات من ساعات/أيام وصلت متأخر لما رجع السيرفر (بتلخبط المطبخ)
+    const stale = off?.createdAt && Date.now() - Date.parse(off.createdAt) > 30 * 60 * 1000;
+    if (!alreadyPrinted && !stale) broadcast('print-order', result.order); // بث لكل الأجهزة — بس الجهاز المحدد "جهاز الطباعة" رح يطبعه فعلياً
     else broadcast('orders-changed', { id: result.order.id });
     // طلب توصيل → رسالة للديلفري يلي اختارته الكاشير (بالخلفية)
     delivery.notifyNew(result.order.id, { driverId: typeof driverId === 'string' ? driverId : undefined });
+    } catch (e) {
+      console.error('[pos-order] after-save step failed:', e.message);
+    }
     res.status(201).json(result.order);
   } catch (err) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     throw err;
   } finally {
     client.release();
@@ -561,11 +611,13 @@ router.post('/:id/settle', requireStaffAuth, asyncHandler(async (req, res) => {
 }));
 
 router.put('/:id/items', requireStaffAuth, notifyOrdersChanged, asyncHandler(async (req, res) => {
-  const { items, notes, orderType, tableNumber, customerName, customerPhone, address } = req.body || {};
+  const { items, notes, orderType, tableNumber, customerName, customerPhone, address, printed } = req.body || {};
   if (orderType !== undefined && !['dine-in', 'takeaway', 'delivery', 'pos'].includes(orderType)) {
     return res.status(400).json({ error: 'نوع الطلب مش معروف' });
   }
   if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'الطلب لازم يضل فيه صنف واحد على الأقل' });
+  const t0 = Date.now();
+  console.log(`[order-edit] طلب ${req.params.id}: وصل التعديل (${items.length} صنف، ${req.staff?.name || '-'})`);
 
   const client = await pool.connect();
   try {
@@ -575,7 +627,10 @@ router.put('/:id/items', requireStaffAuth, notifyOrdersChanged, asyncHandler(asy
     if (!order) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'الطلب مش موجود' }); }
     if (order.status === 'cancelled') { await client.query('ROLLBACK'); return res.status(409).json({ error: 'ما بينفع تعدّلي طلب ملغي' }); }
 
-    const priced = await priceOrderItems(client, items, { allowPriceOverride: true, allowOutOfStock: await posAllowsOutOfStock(client) });
+    const { rows: oldItems } = await client.query('SELECT product_id, quantity FROM order_items WHERE order_id = $1', [order.id]);
+    const keepIds = new Set(oldItems.map((i) => String(i.product_id)));
+    // تعديل طلب من الموظفين ما بيوقف أبداً (نفس طلب الكاشير)
+    const priced = await priceOrderItems(client, items, { allowPriceOverride: true, allowOutOfStock: true, keepIds, lenient: true });
     if (priced.error) { await client.query('ROLLBACK'); return res.status(priced.error.status).json({ error: priced.error.message }); }
     const { subtotal, preparedItems } = priced;
 
@@ -603,7 +658,6 @@ router.put('/:id/items', requireStaffAuth, notifyOrdersChanged, asyncHandler(asy
     }
 
     // المخزون: منرجّع كل الأصناف القديمة ومنخصم الجديدة
-    const { rows: oldItems } = await client.query('SELECT product_id, quantity FROM order_items WHERE order_id = $1', [order.id]);
     await restockForOrderItems(client, oldItems.map(i => ({ productId: i.product_id, quantity: i.quantity })), `إرجاع للمخزون — تعديل الطلب ${order.order_no}`);
     await deductForOrderItems(client, items);
 
@@ -642,10 +696,13 @@ router.put('/:id/items', requireStaffAuth, notifyOrdersChanged, asyncHandler(asy
       [order.id]
     );
     const updated = { ...updatedRows[0], items: itemsRes.rows, previous_total: previousTotal };
-    broadcast('print-order', updated); // جهاز الطباعة بيطبع النسخة المعدّلة للمطبخ
+    // جهاز الطباعة بيطبع النسخة المعدّلة للمطبخ — إلا لو انطبعت أصلاً على جهاز الطباعة وقت ما كان بدون نت
+    if (printed !== true) broadcast('print-order', updated);
     delivery.notifyFollowUp(order.id, 'update'); // الديلفري بيوصله النسخة المعدّلة (لو كان وصله الطلب)
+    console.log(`[order-edit] ${order.order_no}: انحفظ — ${Date.now() - t0}ms`);
     res.json(updated);
   } catch (err) {
+    console.log(`[order-edit] طلب ${req.params.id}: فشل — ${err.message}`);
     await client.query('ROLLBACK');
     throw err;
   } finally {
@@ -666,7 +723,7 @@ router.post('/:id/reprint', requireStaffAuth, asyncHandler(async (req, res) => {
      WHERE oi.order_id = $1 ORDER BY oi.id`,
     [req.params.id]
   );
-  broadcast('print-order', { ...rows[0], items: itemsRes.rows });
+  broadcast('print-order', { ...rows[0], items: itemsRes.rows, reprint: true }); // إعادة طباعة مقصودة — ما بتنمنع كتكرار
   res.json({ success: true });
 }));
 

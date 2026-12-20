@@ -88,7 +88,8 @@ async function moveStockForItems(client, orderItems, sign, type, note) {
                   FROM recipe_ingredients r JOIN req ON req.product_id = r.product_id
                  GROUP BY r.inventory_item_id),
           u AS (UPDATE inventory_items i
-                   SET quantity = ${sign < 0 ? 'GREATEST(0, i.quantity - d.qty)' : 'i.quantity + d.qty'}
+                   -- بيقدر ينزل تحت الصفر: البيع ما بيوقف، والسالب بيبيّن كم انباع زيادة عن المسجّل
+                   SET quantity = ${sign < 0 ? 'i.quantity - d.qty' : 'i.quantity + d.qty'}
                   FROM d WHERE i.id = d.id RETURNING i.id)
      INSERT INTO stock_movements (inventory_item_id, type, quantity, note)
      SELECT d.id, $3, ${sign < 0 ? '-d.qty' : 'd.qty'}, $4 FROM d JOIN u ON u.id = d.id`,
