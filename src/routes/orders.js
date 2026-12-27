@@ -448,7 +448,14 @@ router.post('/reserve-number', requireStaffAuth, asyncHandler(async (req, res) =
 }));
 
 router.post('/pos', requireStaffAuth, asyncHandler(async (req, res) => {
-  const { items, customerName, customerPhone, address, notes, couponCode, paymentMethod, tableNumber, orderType, kitchenStatus, redeemPoints, amountPaid, offline, etaMinutes, driverId, reservedNo, offlineNo, printed, clientRef } = req.body || {};
+  const { items, customerName, customerPhone, address, notes, couponCode, paymentMethod, tableNumber, orderType, kitchenStatus, redeemPoints, amountPaid, offline, etaMinutes: etaRaw, driverId, reservedNo, offlineNo, printed, clientRef } = req.body || {};
+  // "مدفوع ✓" السريع: الكاشير ما فتحت شاشة الدفع — لو ما وصل وقت، منحط الوقت المقترح هون
+  let etaMinutes = etaRaw;
+  if (!etaMinutes && req.body?.autoEta && Array.isArray(items)) {
+    try {
+      etaMinutes = (await require('../eta').suggest(items.map((i) => ({ productId: i.productId, quantity: i.quantity })))).minutes || undefined;
+    } catch { /* بدون وقت — مش مشكلة */ }
+  }
 
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'السلة فاضية' });

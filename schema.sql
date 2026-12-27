@@ -642,3 +642,19 @@ ALTER TABLE settings ADD COLUMN IF NOT EXISTS pos_allow_out_of_stock BOOLEAN NOT
 
 -- "خلص لليوم": الصنف غير متوفر لحد يوم العمل هاد، وبيرجع متوفر لحاله بأول يوم العمل الجاي
 ALTER TABLE products ADD COLUMN IF NOT EXISTS restock_on DATE;
+
+-- الوجبات (شاشة الكاشير بالشكل السريع): زر واحد بينزّل أكتر من صنف بسعر الوجبة.
+-- items = [{ productId, quantity, variantId? }] — الأصناف نفسها بتنطلب، فالمطبخ والمخزون والتقارير بيشوفوها عادي
+CREATE TABLE IF NOT EXISTS combos (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  price NUMERIC(10,2) NOT NULL DEFAULT 0,
+  items JSONB NOT NULL DEFAULT '[]',
+  active BOOLEAN NOT NULL DEFAULT true,
+  sort_order INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at);
+
+-- رسائل الديلفري: آخر نسخة انبعتت (تفاصيل + وقت) — رسالة "تعديل" بتطلع بس لو تغيّر إشي بيهم الديلفري
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS driver_last_text JSONB;

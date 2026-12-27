@@ -36,6 +36,9 @@ function normalize(c = {}) {
       id: String(d.id || crypto.randomBytes(4).toString('hex')).slice(0, 20),
       name: String(d.name || '').trim().slice(0, 40),
       phone: wa.latinDigits(String(d.phone || '')).replace(/[^\d+]/g, '').slice(0, 20),
+      // الرقم يلي زبط عليه الواتساب (970 أو 972) — بيتثبّت بعد أول رسالة، وبينمسح لو الرقم تغيّر
+      waNumber: /^\d{10,15}$/.test(String(d.waNumber || '')) && d.waFor === d.phone ? String(d.waNumber) : undefined,
+      waFor: d.waFor === d.phone ? d.phone : undefined,
     }))
     .filter((d) => d.name || d.phone)
     .slice(0, 20);
@@ -117,9 +120,17 @@ function details(o, cfg, currency) {
 function tidy(lines) {
   return lines.filter((l, i, a) => !(l === '' && a[i - 1] === '')).join('\n').replace(/^\n+/, '').replace(/\n+$/, '');
 }
+/** صياغة متغيرة شوي بكل مرة — حتى الرسايل ما تكون نسخة طبق الأصل (واتساب بيلاحظ الرسايل المتطابقة) */
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
 function newMessage(o, cfg, currency) {
   // سطر الرد مكتوب دايماً — حتى لو الاستفتاء ما ظهر عند الديلفري، بيقدر يكتب الرد
-  return tidy([`🛵 *طلب توصيل جديد #${o.order_no}*`, etaLine(o), '', ...details(o, cfg, currency), '', '👇 اختار من الاستفتاء، أو اكتب: *استلام* / *مشغول*']);
+  const head = pick([`🛵 *طلب توصيل جديد #${o.order_no}*`, `🛵 *في طلب توصيل #${o.order_no}*`, `🛵 *طلب #${o.order_no} — توصيل*`, `🛵 *توصيل جديد: طلب #${o.order_no}*`]);
+  const tail = pick(['👇 اختار من الاستفتاء، أو اكتب: *استلام* / *مشغول*', '👇 ردّ من الاستفتاء أو اكتب *استلام* أو *مشغول*', '👇 بتاخده؟ اختار تحت أو اكتب *استلام* / *مشغول*']);
+  return tidy([head, etaLine(o), '', ...details(o, cfg, currency), '', tail]);
+}
+/** بصمة يلي بيهم الديلفري — لو ما تغيّرت، ما في داعي لرسالة "تعديل" */
+function fingerprint(o, cfg, currency) {
+  return { details: tidy(details(o, cfg, currency)), eta: etaLine(o) };
 }
 
 /* ---------------- مساعدات ---------------- */
@@ -143,14 +154,27 @@ function tail9(p) {
 function nameOf(d) {
   return d.name || d.phone;
 }
+/** بيثبّت الرقم يلي زبط عليه الواتساب — المرة الجاية ما منجرّب 970 و972 من جديد */
+function pinNumber(id, phone, number) {
+  getConfig()
+    .then((cfg) => {
+      const drivers = cfg.drivers.map((x) => (x.id === id && x.phone === phone ? { ...x, waNumber: number, waFor: phone } : x));
+      return pool.query("UPDATE settings SET delivery_config = jsonb_set(COALESCE(delivery_config,'{}'::jsonb), '{drivers}', $1::jsonb) WHERE id = 1", [JSON.stringify(drivers)]).then(() => {
+        cache = { ...cfg, drivers };
+        cacheAt = Date.now();
+      });
+    })
+    .catch((err) => console.warn('[delivery] pin number:', err.message));
+}
 /** بيبعت نص لكل ديلفري — بيرجّع { ok: [{...driver, number}], failed: [{name, error}] } */
 async function sendAll(targets, text) {
   const ok = [];
   const failed = [];
   for (const d of targets) {
     try {
-      const number = await wa.sendToCustomer(d.number || d.phone, text);
+      const number = await wa.sendToCustomer(d.number || d.waNumber || d.phone, text);
       ok.push({ ...d, number });
+      if (d.id && d.phone && d.waNumber !== number && !d.number) pinNumber(d.id, d.phone, number);
     } catch (err) {
       failed.push({ name: nameOf(d), error: err.message });
     }
@@ -232,9 +256,9 @@ async function sendNew(orderId, { driverId, force = false } = {}) {
   }
   const { rows } = await pool.query(
     `UPDATE orders SET driver_offers = $2::jsonb, driver_status = 'sent', driver_name = $3,
-            driver_phones = $4::jsonb, driver_sent_at = now(), driver_claimed_at = NULL, driver_error = $5
+            driver_phones = $4::jsonb, driver_sent_at = now(), driver_claimed_at = NULL, driver_error = $5, driver_last_text = $6::jsonb
       WHERE id = $1 RETURNING ${STATUS_COLS}`,
-    [order.id, JSON.stringify(offers), ok.map(nameOf).join('، '), JSON.stringify(ok.map((d) => d.number)), [errText(failed), ...pollErrors].filter(Boolean).join(' • ').slice(0, 300) || null]
+    [order.id, JSON.stringify(offers), ok.map(nameOf).join('، '), JSON.stringify(ok.map((d) => d.number)), [errText(failed), ...pollErrors].filter(Boolean).join(' • ').slice(0, 300) || null, JSON.stringify(fingerprint(order, cfg, await currencyOf()))]
   );
   return publish(rows[0]);
 }
@@ -500,12 +524,27 @@ async function sendFollowUp(orderId, kind) {
     targets = order.driver_status ? [] : phones.map((p) => ({ name: p, phone: p, number: p }));
   }
   if (!targets.length) return null;
+  const currency = await currencyOf();
+  const fp = fingerprint(order, cfg, currency);
+  const prev = order.driver_last_text || null;
   let text;
-  if (kind === 'ready') text = `✅ *طلب #${order.order_no} جاهز — تعال خده*`;
+  if (kind === 'ready') text = pick([`✅ *طلب #${order.order_no} جاهز — تعال خده*`, `✅ *طلب #${order.order_no} جاهز*، تعال خده`, `✅ جاهز: *طلب #${order.order_no}* — تعال`]);
   else if (kind === 'cancel') text = `❌ *طلب #${order.order_no} انلغى — لا تطلع عليه*${order.cancel_reason ? `\nالسبب: ${order.cancel_reason}` : ''}`;
-  else if (kind === 'eta') text = `⏰ *وقت جديد لطلب #${order.order_no}*\n${etaLine(order).replace('⏰ ', '')}`;
-  else text = tidy([`✏️ *تعديل على طلب #${order.order_no}* — هاي النسخة الجديدة:`, etaLine(order), '', ...details(order, cfg, await currencyOf())]);
+  else {
+    // تعديل / وقت جديد: بس لو تغيّر إشي بيهم الديلفري (العنوان، الرقم، المبلغ، الملاحظة، الوقت).
+    // تعديل الأصناف لحاله ما بيوصله — هو أصلاً ما بيشوف الأصناف
+    const detailsChanged = !prev || prev.details !== fp.details;
+    const etaChanged = !prev || prev.eta !== fp.eta;
+    if (kind === 'update' && detailsChanged) {
+      text = tidy([pick([`✏️ *تعديل على طلب #${order.order_no}* — هاي النسخة الجديدة:`, `✏️ *طلب #${order.order_no} تعدّل* — التفاصيل الجديدة:`]), fp.eta, '', ...details(order, cfg, currency)]);
+    } else if (etaChanged && fp.eta) {
+      text = pick([`⏰ *وقت جديد لطلب #${order.order_no}*`, `⏰ *طلب #${order.order_no} — تغيّر الوقت*`]) + `\n${fp.eta.replace('⏰ ', '')}`;
+    } else {
+      return null;
+    }
+  }
   const { failed } = await sendAll(targets, text);
+  if (kind !== 'ready' && kind !== 'cancel') await pool.query('UPDATE orders SET driver_last_text = $2::jsonb WHERE id = $1', [order.id, JSON.stringify(fp)]);
   if (failed.length) {
     const { rows } = await pool.query(`UPDATE orders SET driver_error = $2 WHERE id = $1 RETURNING ${STATUS_COLS}`, [order.id, errText(failed)]);
     publish(rows[0]);
@@ -522,6 +561,30 @@ function later(fn) {
   });
 }
 const notifyNew = (id, opts) => later(() => sendNew(id, opts));
-const notifyFollowUp = (id, kind) => later(() => sendFollowUp(id, kind));
+/**
+ * التعديلات وتغيير الوقت بتستنى 45 ثانية: لو صار كذا تعديل ورا بعض، بتطلع رسالة وحدة بآخر نسخة.
+ * "جاهز" و"انلغى" بيطلعوا على طول (والإلغاء بيلغي أي تعديل كان مستني).
+ */
+const COALESCE_MS = Number(process.env.WA_DRIVER_COALESCE_MS) || 45000;
+const pendingFollowUps = new Map(); // orderId → { timer, kind }
+function notifyFollowUp(id, kind) {
+  const p = pendingFollowUps.get(id);
+  if (kind === 'update' || kind === 'eta') {
+    const merged = p && p.kind === 'update' ? 'update' : kind;
+    if (p) clearTimeout(p.timer);
+    const timer = setTimeout(() => {
+      pendingFollowUps.delete(id);
+      later(() => sendFollowUp(id, merged));
+    }, COALESCE_MS);
+    timer.unref?.();
+    pendingFollowUps.set(id, { timer, kind: merged });
+    return;
+  }
+  if (kind === 'cancel' && p) {
+    clearTimeout(p.timer);
+    pendingFollowUps.delete(id);
+  }
+  later(() => sendFollowUp(id, kind));
+}
 
 module.exports = { getConfig, saveConfig, sendNew, sendFollowUp, notifyNew, notifyFollowUp, onWebhook, driverForJid, driverOrders, driverAct, newMessage, readVote, readText, DEFAULT_CONFIG, OPT_TAKE, OPT_BUSY };

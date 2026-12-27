@@ -88,27 +88,86 @@ function normalizePhone(raw, defaultCountry = '970') {
   return d.length >= 10 && d.length <= 15 ? d : null;
 }
 
+/* ---------------- طابور الإرسال (حماية من حظر الواتساب) ----------------
+ * واتساب بيحظر الأرقام يلي بتبعت رسايل كتير ورا بعض بسرعة (شكل بوت). فكل رسالة طالعة من البرنامج
+ * (ديلفري، زباين، المساعد، التنبيهات) بتمرق من طابور واحد:
+ *  - بين كل رسالة والتانية 5–12 ثانية عشوائي (مش رقم ثابت)
+ *  - قبل كل رسالة "جاري الكتابة…" مدته حسب طول النص (زي إنسان بيكتب)
+ *  - حد أقصى بالدقيقة وبالساعة — الزيادة بتستنى دورها، ما بتنرمى
+ * لو الطابور فاضي من فترة، أول رسالة بتطلع على طول (بعد "جاري الكتابة").
+ */
+const GAP_MIN = Number(process.env.WA_GAP_MIN_MS) || 5000;
+const GAP_MAX = Math.max(GAP_MIN, Number(process.env.WA_GAP_MAX_MS) || 12000);
+const PER_MIN = Number(process.env.WA_MAX_PER_MINUTE) || 6;
+const PER_HOUR = Number(process.env.WA_MAX_PER_HOUR) || 120;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const rand = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+let chain = Promise.resolve();
+let lastSentAt = 0;
+let waiting = 0;
+const sentTimes = [];
+
+function waitForSlot() {
+  const now = Date.now();
+  while (sentTimes.length && now - sentTimes[0] > 3600000) sentTimes.shift();
+  let wait = Math.max(0, lastSentAt + rand(GAP_MIN, GAP_MAX) - now);
+  const lastMinute = sentTimes.filter((t) => now - t < 60000);
+  if (lastMinute.length >= PER_MIN) wait = Math.max(wait, lastMinute[lastMinute.length - PER_MIN] + 60000 - now + rand(500, 3000));
+  if (sentTimes.length >= PER_HOUR) wait = Math.max(wait, sentTimes[sentTimes.length - PER_HOUR] + 3600000 - now + rand(1000, 5000));
+  return wait;
+}
+
+/** بيحط الإرسال بالدور — بيرجّع نتيجة الإرسال لما يجي دوره */
+function enqueue(fn) {
+  waiting++;
+  const run = chain.then(async () => {
+    const wait = waitForSlot();
+    if (wait > 0) await sleep(wait);
+    try {
+      return await fn();
+    } finally {
+      lastSentAt = Date.now();
+      sentTimes.push(lastSentAt);
+      waiting--;
+    }
+  });
+  chain = run.catch(() => {});
+  if (waiting > 3) console.log(`[wa-queue] ${waiting} رسائل بالدور`);
+  return run;
+}
+const queueSize = () => waiting;
+
+/** مدة "جاري الكتابة…" قبل الرسالة — حسب طولها، مع شوية عشوائية */
+function typingMs(text) {
+  return Math.min(7000, 1500 + String(text || '').length * 30) + rand(0, 1200);
+}
+
 async function sendText(number, text) {
   const c = config();
   // نفس الطلب بيشتغل على Evolution v2 (text) و v1 (textMessage)
-  return evoFetch(`/message/sendText/${encodeURIComponent(c.instance)}`, {
-    method: 'POST',
-    body: { number, text, textMessage: { text }, delay: 1200 },
-  });
+  return enqueue(() =>
+    evoFetch(`/message/sendText/${encodeURIComponent(c.instance)}`, {
+      method: 'POST',
+      body: { number, text, textMessage: { text }, delay: typingMs(text) },
+    })
+  );
 }
 
 /** استفتاء (أزرار اختيار) — الطريقة التفاعلية يلي بتشتغل على واتساب العادي (الأزرار الحقيقية بتنعرض بس على Cloud API) */
 async function sendPoll(number, name, values) {
   const c = config();
   const path = `/message/sendPoll/${encodeURIComponent(c.instance)}`;
-  try {
-    // Evolution v2
-    return await evoFetch(path, { method: 'POST', body: { number, name, selectableCount: 1, values, delay: 800 } });
-  } catch (err) {
-    if (err.notOnWhatsApp) throw err;
-    // Evolution v1 (شكل الطلب مختلف)
-    return evoFetch(path, { method: 'POST', body: { number, options: { delay: 800 }, pollMessage: { name, selectableCount: 1, values } } });
-  }
+  const delay = rand(1200, 2500);
+  return enqueue(async () => {
+    try {
+      // Evolution v2
+      return await evoFetch(path, { method: 'POST', body: { number, name, selectableCount: 1, values, delay } });
+    } catch (err) {
+      if (err.notOnWhatsApp) throw err;
+      // Evolution v1 (شكل الطلب مختلف)
+      return evoFetch(path, { method: 'POST', body: { number, options: { delay }, pollMessage: { name, selectableCount: 1, values } } });
+    }
+  });
 }
 
 /**
@@ -194,4 +253,4 @@ function fillTemplate(template, vars) {
   return String(template || '').replace(/\{([^}]+)\}/g, (m, k) => (vars[k.trim()] !== undefined ? String(vars[k.trim()]) : m));
 }
 
-module.exports = { config, latinDigits, normalizePhone, phoneCandidates, sendText, sendPoll, sendToCustomer, connectionState, fillTemplate, getMediaBase64, targetOf, WhatsAppError, evoFetch };
+module.exports = { queueSize, config, latinDigits, normalizePhone, phoneCandidates, sendText, sendPoll, sendToCustomer, connectionState, fillTemplate, getMediaBase64, targetOf, WhatsAppError, evoFetch };

@@ -1,17 +1,17 @@
 {
-  "version": "eb2e7c32e1d7",
-  "appVersion": "3.19.0",
-  "builtAt": "2026-12-19T18:31:12.427Z",
+  "version": "b435fbf72040",
+  "appVersion": "3.24.1",
+  "builtAt": "2026-12-27T19:41:34.156Z",
   "files": [
     {
-      "path": "assets/index-D3Mxf1H4.js",
-      "size": 1752151,
-      "sha256": "dcf497bbed4ed6c5d4a5cfa998e83c0f180281c05d964133d6dc970837717500"
+      "path": "assets/index-Co1Ip2Ws.js",
+      "size": 1774258,
+      "sha256": "ef7c065352fc4a193ee382d0cfe4562a33cda3870dd97fbcf7a11e3231c58983"
     },
     {
-      "path": "assets/index-Da8hBgF_.css",
-      "size": 70304,
-      "sha256": "243cb71530a5ecbb67c257dc16f3bdfe23c138b4ae531868ad57c0f55565bd2f"
+      "path": "assets/index-DrDb3glm.css",
+      "size": 73087,
+      "sha256": "e2c4389c70981503674f81f7f47912fd5fa4d6b58d5a71c1bdcc3e18e98d553b"
     },
     {
       "path": "assets/tajawal-arabic-400-normal-CyCXRvzh.woff2",
@@ -126,7 +126,7 @@
     {
       "path": "index.html",
       "size": 708,
-      "sha256": "0d0e678aa3d2555d3792f5fcf4f384817b9945c17b0d693369db4f83fdc5aff6"
+      "sha256": "9be0b30c59b1dc74600e6776a1d2fb62d5fb8d9e2b6bdc943b899b2b8c84e4f9"
     }
   ]
 }

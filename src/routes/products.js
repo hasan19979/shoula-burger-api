@@ -92,6 +92,37 @@ router.get('/', asyncHandler(async (req, res) => {
 }));
 
 // GET /api/products/:id/image — صورة الصنف كملف (لموقع الطلبات)
+/**
+ * GET /api/products/popular?limit=8 — "الأكثر طلباً" لشاشة الكاشير: أكتر الأصناف انطلبت آخر 4 أسابيع
+ * بنفس الوقت من اليوم (ساعة قبل وساعة بعد هلق) — الصبح غير المسا. لو البيانات قليلة، بنكمّل من كل اليوم.
+ * محفوظة بالذاكرة 10 دقايق (استعلام واحد خفيف لكل الأجهزة)
+ */
+const popularCache = { key: '', at: 0, data: null };
+router.get('/popular', requireAnyAuth, asyncHandler(async (req, res) => {
+  const limit = Math.max(3, Math.min(12, Number(req.query.limit) || 8));
+  const TZ = process.env.APP_TIMEZONE || 'Asia/Hebron';
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: 'numeric', hourCycle: 'h23', timeZone: TZ }).format(new Date()));
+  const key = `${hour}:${limit}`;
+  if (popularCache.key === key && Date.now() - popularCache.at < 10 * 60 * 1000) return res.json(popularCache.data);
+  const hours = [(hour + 23) % 24, hour, (hour + 1) % 24];
+  const { rows } = await pool.query(
+    `SELECT oi.product_id AS id,
+            SUM(oi.quantity) FILTER (WHERE extract(hour FROM o.created_at AT TIME ZONE $1)::int = ANY($2))::int AS now_qty,
+            SUM(oi.quantity)::int AS all_qty
+       FROM order_items oi JOIN orders o ON o.id = oi.order_id
+       JOIN products p ON p.id = oi.product_id
+      WHERE o.created_at > now() - interval '28 days' AND o.status <> 'cancelled' AND oi.product_id IS NOT NULL
+      GROUP BY oi.product_id
+      ORDER BY COALESCE(SUM(oi.quantity) FILTER (WHERE extract(hour FROM o.created_at AT TIME ZONE $1)::int = ANY($2)), 0) DESC,
+               SUM(oi.quantity) DESC
+      LIMIT $3`,
+    [TZ, hours, limit]
+  );
+  const data = { hour, productIds: rows.map((r) => String(r.id)) };
+  Object.assign(popularCache, { key, at: Date.now(), data });
+  res.json(data);
+}));
+
 router.get('/:id/image', asyncHandler(async (req, res) => {
   const { rows } = await pool.query('SELECT image_url FROM products WHERE id = $1', [req.params.id]);
   const m = /^data:([\w/+.-]+);base64,(.*)$/s.exec(rows[0]?.image_url || '');
