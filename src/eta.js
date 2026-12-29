@@ -87,11 +87,13 @@ function count(items, types) {
  * items: [{ productId, quantity }] — أصناف الطلب يلي عم يتسجّل.
  * بيرجّع { minutes, reason, load } أو { minutes: null } لو الميزة مطفية.
  */
-async function suggest(items) {
+async function suggest(items, opts = {}) {
   const cfg = await getConfig();
   if (!cfg.enabled) return { minutes: null, reason: 'الاقتراح التلقائي مطفي' };
   const types = await productTypes(cfg);
   const mine = count(items, types);
+  // "الوقت هلق" (أعلى الشاشة والسلة فاضية): كأنه طلب سندويشة وحدة — قديش بياخد مع يلي بالمطبخ
+  if (opts.probe) mine.beef = Math.max(mine.beef, 1);
 
   // الطلبات يلي لسا بالمطبخ: مش جاهزة ولا ملغية، ووقتها المقدّر لسا ما خلص
   // (لو المطبخ ما بيعلّم "جاهز"، الطلب بيطلع من الحساب لحاله بعد وقته المقدّر)

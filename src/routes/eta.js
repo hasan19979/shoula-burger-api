@@ -18,6 +18,11 @@ router.put('/config', requireStaffAuth, requireStaffRole('admin', 'manager'), as
   res.json(await eta.saveConfig(req.body || {}));
 }));
 
+// GET /api/eta/now — الوقت المتوقع لطلب جديد هلق (سندويشة وحدة) حسب يلي بالمطبخ — لأعلى شاشة الكاشير
+router.get('/now', requireStaffAuth, asyncHandler(async (req, res) => {
+  res.json(await eta.suggest([], { probe: true }));
+}));
+
 // POST /api/eta/suggest { items: [{productId, quantity}] } — الوقت المقترح قبل تسجيل الطلب
 router.post('/suggest', requireStaffAuth, asyncHandler(async (req, res) => {
   const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 200) : [];

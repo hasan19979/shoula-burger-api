@@ -18,16 +18,16 @@ const shape = (r) => ({
 async function clean(body) {
   const name = String(body?.name || '').trim().slice(0, 80);
   const price = Math.round(Number(body?.price) * 100) / 100;
-  if (!name) return { error: 'اكتبي اسم الوجبة' };
-  if (!Number.isFinite(price) || price < 0 || price > 100000) return { error: 'سعر الوجبة غير صالح' };
+  if (!name) return { error: 'اكتبي اسم البوكس' };
+  if (!Number.isFinite(price) || price < 0 || price > 100000) return { error: 'سعر البوكس غير صالح' };
   const raw = Array.isArray(body?.items) ? body.items.slice(0, 20) : [];
   const items = raw
     .map((i) => ({ productId: Number(i.productId), quantity: Math.max(1, Math.min(20, Math.round(Number(i.quantity) || 1))), variantId: i.variantId ? Number(i.variantId) : undefined }))
     .filter((i) => Number.isInteger(i.productId) && i.productId > 0);
-  if (!items.length) return { error: 'اختاري أصناف الوجبة' };
+  if (!items.length) return { error: 'اختاري أصناف البوكس' };
   const { rows } = await pool.query('SELECT id FROM products WHERE id = ANY($1)', [items.map((i) => i.productId)]);
   const ok = new Set(rows.map((r) => r.id));
-  if (items.some((i) => !ok.has(i.productId))) return { error: 'في صنف بالوجبة مش موجود' };
+  if (items.some((i) => !ok.has(i.productId))) return { error: 'في صنف بالبوكس مش موجود' };
   return { name, price, items, active: body?.active !== false, sortOrder: Number(body?.sortOrder) || 0 };
 }
 
@@ -54,7 +54,7 @@ router.put('/:id', requireAnyAuth, asyncHandler(async (req, res) => {
     'UPDATE combos SET name=$1, price=$2, items=$3, active=$4, sort_order=$5 WHERE id=$6 RETURNING *',
     [c.name, c.price, JSON.stringify(c.items), c.active, c.sortOrder, req.params.id]
   );
-  if (!rows.length) return res.status(404).json({ error: 'الوجبة مش موجودة' });
+  if (!rows.length) return res.status(404).json({ error: 'البوكس مش موجود' });
   res.json(shape(rows[0]));
 }));
 
